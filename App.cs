@@ -35,6 +35,9 @@ sealed class App : IDisposable
     bool _leaving;
     (long At, List<string> Files) _fileList;
 
+    /// <summary>Something to say at the start.</summary>
+    public string News { get; init; } = "";
+
     public App(Options options, string folder, bool interactive)
     {
         _options = options;
@@ -132,6 +135,7 @@ sealed class App : IDisposable
     public static IEnumerable<string> Warnings(ModelEngine engine, Options options)
     {
         if (engine.ContextSize < options.ContextSize) yield return $"This model only supports {engine.TrainedContext / 1024}k of context, less than the {options.ContextSize / 1024}k you want.";
+        if (Team.MostAtOnce(options, engine.ContextSize) is var most && most < options.ParallelTasks) yield return $"With {engine.ContextSize / 1024}k of context, {(most == 1 ? "one task works" : $"{most} tasks work")} at a time, so that each has enough room. The others wait for their turn.";
         if (engine.VramGb > options.MaxVramGb) yield return $"This is more than your limit of {options.MaxVramGb} GB. Choose a smaller version of this model, or a smaller context in /settings.";
         if (engine.FreeVramGb > 0 && engine.VramGb > engine.FreeVramGb) yield return $"Only {engine.FreeVramGb:F1} GB was free, so a part went to normal memory and it will be slow. Close other programs that use the graphics card.";
     }
@@ -156,6 +160,7 @@ sealed class App : IDisposable
         // In the fixed layout the header already says all this.
         if (!_screen.Fixed) _screen.PrintPainted([.. Welcome(), "", Keys], Color.Accent);
         if (_options.Problem != "") Say(_options.Problem, Color.Warning);
+        if (News != "") Say(News, Color.Dim);
         // Made ready while the model loads. It says so when it is of no use in this project.
         if (_map.IsOn) InBackground(() => { if (!_map.Works) Say(_map.Problem, Color.Dim); return Task.CompletedTask; });
         await ConnectServers();
@@ -375,7 +380,7 @@ sealed class App : IDisposable
     (string, string) StatusLine(int room)
     {
         if (_engine is not { } engine) return ($"{Color.Dim}loading", _stats?.Line(room - 10) ?? "");
-        var part = engine.Used / (double)engine.ContextSize;
+        var part = Math.Min(1, engine.Used / (double)engine.ContextSize);   // what still has to be read counts too, and may not fit
         const int bar = 10;
         var full = (int)Math.Ceiling(part * bar);
         var colour = part > 0.85 ? Color.Error : part > 0.6 ? Color.Warning : Color.Good;
@@ -733,7 +738,7 @@ sealed class App : IDisposable
             compression {_options.Compression}, from {_options.CompressAt}% of the context per conversation
             memory      {e.VramGb:F1} GB of graphics memory, limit {_options.MaxVramGb} GB
             sampling    temperature {e.Advised.Temperature:0.##}, top-k {e.Advised.TopK}, top-p {e.Advised.TopP:0.##}
-            tasks       up to {_options.ParallelTasks} at the same time, thinking {_options.Thinking}, questions {_options.Questions}
+            tasks       up to {Team.MostAtOnce(_options, e.ContextSize)} at the same time, thinking {_options.Thinking}, questions {_options.Questions}
             allowed     {string.Join(", ", _options.Permissions.Select(p => $"{p.Key}: {p.Value}"))}
             mcp         {(_servers.Count == 0 ? "none" : string.Join(", ", _servers.Select(s => $"{s.Name} ({s.Tools.Count} tools)")))}
             session     {_session.Name}

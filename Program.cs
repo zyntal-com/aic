@@ -49,12 +49,13 @@ try
     var folder = args.Where((a, i) => !a.StartsWith('-') && (i == 0 || !withValue.Contains(args[i - 1]))).FirstOrDefault() ?? Environment.CurrentDirectory;
     if (!Directory.Exists(folder)) { Console.Error.WriteLine($"There is no folder {folder}."); return 2; }
 
+    var moved = DataFolders.MoveFromTemp(options);
     if (Has("--demo")) return Demo.Run(options);
     if (Has("--models")) { App.PrintModels(options); return 0; }
     if (Has("--bench")) return await Bench.Compare(options, Value("--bench"));
     if (Has("--needle")) return await Bench.Needle(options, int.TryParse(Value("--needle"), out var tokens) ? tokens : 240000);
 
-    using var app = new App(options, folder, interactive: Value("-p") == null);
+    using var app = new App(options, folder, interactive: Value("-p") == null) { News = moved };
     return Value("-p") is { } request ? await app.RunOnce(request, Has("--auto"), Has("--plan")) : await app.Run(Has("--resume") || Has("-c"), Value("--resume"));
 }
 catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException or LLama.Exceptions.RuntimeError or LLama.Exceptions.LoadWeightsFailedException)

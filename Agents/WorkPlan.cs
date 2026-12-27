@@ -26,6 +26,8 @@ sealed class WorkPlan
     {
         // Other ways to write the same marks.
         text = Regex.Replace(Regex.Replace(text, @"\[\]", "[ ]"), "\\[[✓✔✅]\\]", "[x]");
+        // The end of a list that some models put around the steps.
+        text = Regex.Replace(text, @"(?m)^([^\r\n]*\S)\s+\][ \t]*$", "$1");
         // Some models write all steps behind each other.
         text = Regex.Replace(text, @"(?<=\S)\s+(?=(\d+[.)]\s*)?\[[ ~xX-]\]\s)", "\n");
         var sent = Regex.Matches(text, @"^\s*(?:[-*]\s+)?(?:(\d+)[.)])?\s*\[([ ~xX-])\]\s*(?:(\d+)[.)]\s*)?(.+)$", RegexOptions.Multiline).Select(m => Read(m)).ToList();
@@ -81,7 +83,7 @@ sealed class WorkPlan
     static string Plain(string text) => string.Join(' ', Words(text));
     static IEnumerable<string> Words(string text) => Regex.Matches(text.ToLowerInvariant(), @"\w+").Select(w => w.Value);
 
-    static bool Alike(string one, string other)
+    internal static bool Alike(string one, string other)
     {
         var (a, b) = (Words(one).ToHashSet(), Words(other).ToHashSet());
         return a.Count > 0 && b.Count > 0 && a.Intersect(b).Count() * 2 > Math.Max(a.Count, b.Count);

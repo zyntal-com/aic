@@ -113,7 +113,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
             Changed(full, $"deleted {Workspace.Relative(full)}");
             return "Deleted.";
         }),
-        new("run_command", "Runs a PowerShell command in the project folder and returns its output. Use it to build, test and check. It cannot answer questions or keep a program running.",
+        new("run_command", "Runs a command in Windows PowerShell 5.1 (not bash) in the project folder and returns its output. Use it to build, test and check. It cannot answer questions or keep a program running.",
             [new("command", "The command"), new("timeout", "Seconds before it is stopped", "integer", false)], RunCommand),
         .. !changelog.IsOn ? (Tool[])[] : [new("add_to_changelog", "Writes one change to CHANGELOG.md, in the right place and form. The only way to change that file. Use it once for every change that a user of the project notices, when the work is done.",
             [new("kind", string.Join(", ", Changelog.Kinds)), new("text", "One sentence for the users of the project: what is different for them now, and not which files or functions changed")], (a, _) =>
@@ -348,6 +348,10 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     async Task<string> RunCommand(ToolArguments a, CancellationToken cancel)
     {
         var command = a["command"].Trim();
+        // Before the user is asked to approve something that cannot work.
+        if (Shell.NotPowerShell(command) is { } hint) throw new ToolException(hint);
+        // There is a tool for this, which can be undone and needs no question.
+        if (Regex.IsMatch(command, @"^(rm|del|erase|ri|Remove-Item)(\s+-(Force|f|Path|LiteralPath))*(\s*,?\s*(?!-)['""]?[\w./\\-]+\.\w+['""]?)+(\s+-Force)?$", RegexOptions.IgnoreCase)) throw new ToolException("Use the tool delete_file for this, once for every file. It needs no approval, and the user can undo it.");
         await permissions.Demand(who, "command", command, cancel);
         var clock = Stopwatch.StartNew();
         report($"$ {command}");

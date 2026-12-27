@@ -22,8 +22,8 @@ sealed class Options
     public string Model { get; set; } = "MiniCPM5-15B-A2.5B-IQ3_M";
     [About("Folders to search for .gguf models. Relative paths start at the folder with this file.")]
     public string[] ModelFolders { get; set; } = ["models", @"%USERPROFILE%\.lmstudio\models"];
-    [About("Where models from Hugging Face are kept. In %TEMP% Windows may clean them up when they are not used for a while; choose another folder to keep them for good.")]
-    public string DownloadFolder { get; set; } = @"%TEMP%\AIC\models";
+    [About("Where models from Hugging Face are kept. One model is several GB, so choose another disk when this one is full.")]
+    public string DownloadFolder { get; set; } = DataFolders.Models;
     [About("Size of the context window in tokens. All tasks share it, and a single task may use all of it. A model that supports less gets its own maximum.")]
     public int ContextSize { get; set; } = 262144;
     [About("How the context is stored on the graphics card: q8 (half the memory, practically no loss) or f16 (exact).")]
@@ -86,8 +86,8 @@ sealed class Options
     public int RedFrom { get; set; } = 90;
     [About("How much of the work you see. quiet: only answers, results and problems. normal: also every step of the workers. detailed: also the changes in the code and the output of commands. Tab always shows everything of one agent.")]
     public string Output { get; set; } = "normal";
-    [About("Where the conversations and what you typed are kept, per project folder. In %TEMP% Windows may clean them up when it runs out of room. Choose another folder, such as %APPDATA%\\AIC, to keep them for good. Counts after a restart.")]
-    public string SessionFolder { get; set; } = @"%TEMP%\AIC";
+    [About("Where the conversations and what you typed are kept, per project folder. Counts after a restart.")]
+    public string SessionFolder { get; set; } = DataFolders.Conversations;
     [About("Goes on with the last conversation in the folder when aic starts.")]
     public bool ResumeAtStart { get; set; }
     [About("New versions of aic. notify: looks once a day and tells you. auto: also installs them, for the next start. off: never looks. /update always works.")]

@@ -18,7 +18,7 @@
 | You want | Setting |
 |---|---|
 | a model that fits on a smaller card | [Size of the context](model.md#size), and a smaller [model](../models.md) |
-| to keep downloaded models for good | [Downloads go to](model.md#downloads-go-to) |
+| models on another disk | [Downloads go to](model.md#downloads-go-to) |
 | fewer questions about commands | [Never ask for](permissions.md#never-ask-for) |
 | your own code style | [Style](style.md) |
 | a changelog that writes itself | [Always write the changelog](git-and-docs.md#always-write-the-changelog) |

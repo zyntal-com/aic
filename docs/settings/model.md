@@ -22,12 +22,12 @@ path starts at the folder of `options.json`.
 
 ### Downloads go to
 
-`downloadFolder` · folder · default: `%TEMP%\\AIC\\models`
+`downloadFolder` · folder · default: `%LOCALAPPDATA%\\AIC\\models`
 
 Where models from Hugging Face are kept.
 
-> [!WARNING]
-> Windows may clean up `%TEMP%`. To keep models for good, choose another folder, such as `D:\Models`. Models that are there already are not moved.
+One model is several GB, so choose another disk when this one is full, such as `D:\Models`. Models that
+are there already are not moved.
 
 ### Creativity
 

@@ -19,6 +19,8 @@ A check of the whole project. **Please update: 0.1.0 has holes in what runs with
 - `aic --resume <name>` goes on with a certain conversation.
 
 ### Changed
+- Models and conversations are now in `%LOCALAPPDATA%\AIC`, and no longer in `%TEMP%`, where Windows may clean them up. What is there already is moved by itself.
+- The uninstaller asks whether your models, conversations and settings have to go too.
 - What you approve with "always" is now said in the question, and covers less.
 - `/undo` and `/commit` still know the tasks from before `/new`, `/resume` or another model.
 - Git is asked much less, and the live view of an agent costs hardly any processor time.

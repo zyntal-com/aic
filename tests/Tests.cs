@@ -1168,4 +1168,73 @@ public sealed class Tests : IDisposable
                 }
         Assert.Contains(AiCoding.Ui.Logo.Paint(79, 21, 0, 0, false), l => l != "");
     }
+
+    [Fact]
+    public void Moving_out_of_temp_takes_everything_or_nothing()
+    {
+        var (from, to) = (Path.Combine(_root, "old"), Path.Combine(_root, "new", "models"));
+        Directory.CreateDirectory(Path.Combine(from, "project-1")); File.WriteAllText(Path.Combine(from, "project-1", "project.json"), "1");
+        File.WriteAllText(Path.Combine(from, "a.gguf"), "model"); File.WriteAllText(Path.Combine(from, "z.gguf"), "model");
+        using (File.Open(Path.Combine(from, "z.gguf"), FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.False(DataFolders.Move(from, to, f => f.EndsWith(".gguf")));      // in use, so all of it stays
+        Assert.True(File.Exists(Path.Combine(from, "a.gguf")));
+        Assert.True(DataFolders.Move(from, to, f => f.EndsWith(".gguf")));
+        Assert.Equal("model", File.ReadAllText(Path.Combine(to, "a.gguf")));
+        Assert.True(Directory.Exists(Path.Combine(from, "project-1")));                 // not wanted
+        Assert.True(DataFolders.Move(from, to, _ => true));
+        Assert.False(Directory.Exists(from));
+        Assert.True(DataFolders.Move(from, to, _ => true));                             // nothing left to do
+    }
+
+    [Theory]
+    [InlineData("cd web && node a.js", false)]
+    [InlineData("npx x 2>&1 | head -5", false)]
+    [InlineData("npm init -y >/dev/null", false)]
+    [InlineData("cat -n a.txt; echo 1", false)]
+    [InlineData("rm -rf bin", false)]
+    [InlineData("dotnet build; dotnet test", true)]
+    [InlineData("node -e \"if (a && b || c) x()\"", true)]
+    [InlineData("Get-Content a.txt | Select-Object -First 5", true)]
+    [InlineData("ls src", true)]
+    [InlineData("php -r 'echo 1 && 2;'", true)]
+    public void Commands_for_bash_are_explained_and_not_run(string command, bool fine) => Assert.Equal(fine, Shell.NotPowerShell(command) == null);
+
+    [Fact]
+    public void A_bracket_too_many_does_not_get_into_the_plan()
+    {
+        var plan = new WorkPlan();
+        plan.Update("[[ ] Read, [ ] Check array[0], [ ] Report. ]");
+        Assert.DoesNotContain(plan.Steps, s => s.Text.EndsWith(" ]"));
+        plan = new WorkPlan();
+        plan.Update("[ ] Check array[0]\n[ ] Report. ]");
+        Assert.Equal(["Check array[0]", "Report."], plan.Steps.Select(s => s.Text));
+    }
+
+    [Theory]
+    [InlineData("Where is it called? Only look, change nothing.", true)]
+    [InlineData("What does it do, and in which files? Only look.", true)]
+    [InlineData("Explain the login, but don't change anything", true)]
+    [InlineData("Check it without changing any files, please", true)]
+    [InlineData("Kig kun, ændr ikke noget.", true)]
+    [InlineData("Make the page dark. Do not change the header.", false)]
+    [InlineData("It should only look nice on a phone", false)]
+    [InlineData("Add a search field", false)]
+    [InlineData("Change nothing in the header, but make the footer blue", false)]
+    public void Only_looking_is_understood(string text, bool only) => Assert.Equal(only, Team.AsksToOnlyLook(text));
+
+    [Theory]
+    [InlineData(16384, 1)]
+    [InlineData(32768, 1)]
+    [InlineData(65536, 2)]
+    [InlineData(98304, 4)]
+    [InlineData(262144, 4)]
+    public void Small_context_means_fewer_tasks_at_once(int context, int most) => Assert.Equal(most, Team.MostAtOnce(new Options(), context));
+
+    [Fact]
+    public void The_same_reading_is_not_done_twice()
+    {
+        Assert.True(Team.IsSameReading("Read Node.ts and describe ten important methods", "Read src/Node.ts", "Read Node.ts and describe top methods", "Open src/Node.ts completely"));
+        Assert.False(Team.IsSameReading("Read Node.ts and describe top methods", "", "Read Controller.ts and describe top methods", ""));
+        Assert.False(Team.IsSameReading("Study the login", "", "Study the login page", ""));   // nothing says that it is the same place
+    }
 }

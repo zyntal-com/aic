@@ -175,7 +175,7 @@ sealed partial class CodeMap(Workspace workspace, Options options)
                 foreach (var line in File.ReadLines(Path.Combine(workspace.Root, file)))
                 {
                     number++;
-                    if (!line.Contains(name, StringComparison.Ordinal) || !pattern.IsMatch(line) || made.Contains((file, number))) continue;
+                    if (!line.Contains(name, StringComparison.Ordinal) || !pattern.IsMatch(line) || made.Contains((file, number)) || line.AsSpan().TrimStart() is var bare && (bare.StartsWith("//") || bare.StartsWith("* "))) continue;
                     count++;
                     // A few of every file say more than all of the first.
                     if (++here > 3 || shown >= 40) continue;

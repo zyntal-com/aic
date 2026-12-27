@@ -15,7 +15,7 @@ record SessionEntry(DateTimeOffset At, string Who, string Text);
 record SessionHead(string Folder, DateTimeOffset Started, int Version = 1);
 
 /// <summary>
-/// Short-term memory: the conversations, and what the user typed. Every project folder has its own place in %TEMP%\AIC:
+/// Short-term memory: the conversations, and what the user typed. Every project folder has its own place in %LOCALAPPDATA%\AIC\conversations:
 ///   project.json            which folder it belongs to
 ///   history.jsonl           what was typed, for the up arrow
 ///   sessions\(time).jsonl   one conversation, with one message per line

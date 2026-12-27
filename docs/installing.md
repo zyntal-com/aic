@@ -48,7 +48,8 @@ Through *Installed apps* in the settings of Windows, or:
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\aic\current\uninstall.ps1"
 ```
 
-Settings, conversations and models stay. Add `-All` to remove those too.
+It asks whether your models, your conversations and your settings have to go too, and says how large they are. Without questions: `-All` removes
+everything, and `-Keep` keeps your own things. Files in your projects, and folders that you chose yourself, are never removed.
 
 ## Where everything is
 
@@ -56,12 +57,12 @@ Settings, conversations and models stay. Add `-All` to remove those too.
 |---|---|
 | `%LOCALAPPDATA%\Programs\aic` | the program: `versions\...`, and `current`, a link to the one in use |
 | `%APPDATA%\AIC` | your settings (`options.json`), memory (`data`), logs, and your own versions of texts |
-| `%TEMP%\AIC` | conversations and what you typed, per project folder, and `models` |
+| `%LOCALAPPDATA%\AIC\models` | the models that you downloaded |
+| `%LOCALAPPDATA%\AIC\conversations` | conversations and what you typed, per project folder |
 | `.aicoding` in a project | what belongs to that project: its memory, style and plans |
 
-> [!NOTE]
-> Windows may clean up `%TEMP%` when it runs out of room. To keep models and conversations for good, choose other folders in `/settings`:
-> tab Model, "Downloads go to", and tab Memory, "Kept in".
+Other folders can be chosen in `/settings`: tab Model, "Downloads go to", and tab Memory, "Kept in". Version 0.1.0 kept models and conversations in
+`%TEMP%\AIC`; they are moved by themselves.
 
 ## When something does not work
 

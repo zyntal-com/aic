@@ -283,7 +283,14 @@ sealed partial class Screen
 
     static string Tint(string text, string color) => color == Color.Busy ? Theme.Shimmer(text) : color + text + Color.Off;
 
+    /// <summary>Shows how everything stands. A picture that fails is skipped: it may never stop the work that asked for it.</summary>
     void Draw()
+    {
+        try { Paint(); }
+        catch (Exception e) when (e is not OutOfMemoryException) { _full = []; }
+    }
+
+    void Paint()
     {
         if (!Interactive || _timer == null) return;
         _lastDraw = Environment.TickCount64;
@@ -562,7 +569,9 @@ sealed partial class Screen
     bool AnswerWith(ConsoleKeyInfo key)
     {
         // A key that was already on its way when the question appeared does not count.
-        if (!_questions.TryPeek(out var question) || _prompt != null || Environment.TickCount64 - _questionSince < 500) return false;
+        if (!_questions.TryPeek(out var question) || _prompt != null) return false;
+        // Not an answer yet, as it may have been meant for something else. But it is no text for the input either.
+        if (Environment.TickCount64 - _questionSince < 500) return question.Choices.Count == 0 && _input.Length == 0 && !Console.KeyAvailable && (char.ToLowerInvariant(key.KeyChar) is 'y' or 'n' or 'a');
         string? answer = null;
         if (key.Key is ConsoleKey.PageDown or ConsoleKey.PageUp) { question.Top += key.Key == ConsoleKey.PageDown ? 3 : -3; return true; }
         if (question.Choices.Count == 0)

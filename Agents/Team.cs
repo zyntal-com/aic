@@ -43,7 +43,7 @@ sealed class WorkItem(int id, string title, string instructions, Document role, 
 /// The coordinator and its workers. The coordinator talks with the user, divides the work into tasks and reports back.
 /// Up to four workers carry them out at the same time, each with its own conversation.
 /// </summary>
-sealed class Team : IDisposable
+sealed partial class Team : IDisposable
 {
     readonly ModelEngine _engine;
     readonly Options _options;
@@ -83,6 +83,9 @@ sealed class Team : IDisposable
     /// <summary>Nothing is running, waiting or being answered.</summary>
     public bool IsIdle { get { lock (_lock) return Volatile.Read(ref _pending) == 0 && !CoordinatorBusy && _tasks.All(t => t.IsOver && t.Reported); } }
 
+    /// <summary>How many tasks can work at the same time. Every one needs room for its instructions, a few files and a summary.</summary>
+    public static int MostAtOnce(Options options, int contextSize) => Math.Clamp((contextSize - 8192) / 20480, 1, options.ParallelTasks);
+
     public static int LanesFor(Options options) => options.ParallelTasks + 2;
 
     /// <param name="earlier">Tasks of before a new conversation or another model. They are over, but can still be undone and committed.</param>
@@ -107,7 +110,7 @@ sealed class Team : IDisposable
             BeforeFinish = answer =>
             {
                 // Some models only announce the work, or ask whether they may begin.
-                if (_permissions.Mode == Mode.Plan || _reminded || Tasks.Length > _tasksBefore || !OnlyAnnounces(answer)) return null;
+                if (_permissions.Mode == Mode.Plan || _onlyLook || _reminded || Tasks.Length > _tasksBefore || !OnlyAnnounces(answer)) return null;
                 _reminded = true;
                 return $"{_permissions.Mode} mode is on, not plan mode: the user already said what they want and expects the work itself, not a plan or a question whether to begin. Call start_task now for every part.";
             },
@@ -211,6 +214,7 @@ sealed class Team : IDisposable
     {
         var role = _library.Find("roles", roleName?.Trim() ?? "coder") ?? throw new ToolException($"There is no role \"{roleName}\".");
         if (_permissions.Mode == Mode.Plan && role.Get("tools") != "read") throw new ToolException("Plan mode is on. Only roles that read are possible, such as explorer. Make a plan with save_plan instead.");
+        if (_onlyLook && role.Get("tools") != "read") throw new ToolException("Not started: the user asked to only look and to change nothing. That also means no report files. Answer with what you know, or look further yourself or with an explorer.");
         var territory = new Territory(_workspace, files);
         if (territory.IsEmpty && role.Get("tools") != "read") throw new ToolException("Not started: say in \"files\" which files this task will change or test, such as src/login.php, src/api/**. Then no other task gets in its way.");
         WorkItem task = null!;
@@ -239,9 +243,19 @@ sealed class Team : IDisposable
         HashSet<int> before = [.. task.After];
         foreach (var earlier in Enumerable.Reverse(_tasks)) if (before.Contains(earlier.Id)) before.UnionWith(earlier.After);
         return _tasks.FirstOrDefault(t => !(t.IsOver && t.Reported) && !t.Cancel.IsCancellationRequested && t.Role.Name == task.Role.Name
-            && (t.Meets(task) || t.Title.Equals(task.Title, StringComparison.OrdinalIgnoreCase))
+            && (t.Meets(task) || t.Title.Equals(task.Title, StringComparison.OrdinalIgnoreCase) || task.Territory.IsEmpty && t.Territory.IsEmpty && ReadsTheSame(t, task))
             // One step may wait behind the one that runs. More of them pile up.
             && (!before.Contains(t.Id) || t.State == State.Waiting));
+    }
+
+    /// <summary>Two tasks that only look: whether they are about the same files, in nearly the same words.</summary>
+    static bool ReadsTheSame(WorkItem one, WorkItem other) => IsSameReading(one.Title, one.Instructions, other.Title, other.Instructions);
+
+    internal static bool IsSameReading(string title, string instructions, string otherTitle, string otherInstructions)
+    {
+        static HashSet<string> Names(string text) => [.. System.Text.RegularExpressions.Regex.Matches(text, @"[\w\-]+\.[a-zA-Z]\w{0,5}\b").Select(m => m.Value.ToLowerInvariant())];
+        var (a, b) = (Names(title + " " + instructions), Names(otherTitle + " " + otherInstructions));
+        return a.Count > 0 && a.SetEquals(b) && WorkPlan.Alike(title, otherTitle);
     }
 
     /// <summary>Gives a file to a task that wants to change it, unless another running task has it.</summary>
@@ -280,7 +294,7 @@ sealed class Team : IDisposable
                     // Also behind an earlier task that still waits, so that nobody is passed over.
                     var first = before.FirstOrDefault(t => !t.IsOver) ?? _tasks.FirstOrDefault(t => t != task && !t.IsOver && (t.State == State.Running || t.Id < task.Id) && t.Meets(task));
                     task.WaitsFor = first?.Id ?? 0;
-                    if (first != null || !_freeLanes.TryPop(out var lane)) continue;
+                    if (first != null || _tasks.Count(t => t.State == State.Running) >= MostAtOnce(_options, _engine.ContextSize) || !_freeLanes.TryPop(out var lane)) continue;
                     task.State = State.Running;
                     _ = Task.Run(() => Work(task, lane, before));
                 }
@@ -413,6 +427,14 @@ sealed class Team : IDisposable
         return await server.Call(tool, a.All, cancel);
     })));
 
+    /// <summary>Whether the user said that nothing may be changed. Small models forget that halfway, so the program holds them to it.</summary>
+    internal static bool AsksToOnlyLook(string text) => OnlyLook().IsMatch(text);
+
+    // Only when it is about everything: "do not change the header" is part of an ordinary assignment.
+    [System.Text.RegularExpressions.GeneratedRegex(@"\b(only|just) look(ing)?\b(?! (like|as|good|nice|better))|\b((change|modify|edit|touch) nothing|(do not|don'?t|without|not) (chang|modify|edit|touch)\w* (anything|any files?|any code|files|the code))\s*($|[.,;:!?)\n]|and\b|but\b)|\bkig (kun|bare)\b|\b(bare|kun) kig\w*\b|\b(ændr|ret) (intet|ikke noget)\s*($|[.,;:!?)\n])|\buden at (ændre|rette) (noget|filer)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex OnlyLook();
+    volatile bool _onlyLook;
+
     static string WithoutMarks(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"^\s*\[(mode|git|busy|(plan|build|auto) mode)\b[^\]\n]*\] ?", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);
 
     /// <summary>True for an answer that promises work or asks for a go-ahead, instead of doing it.</summary>
@@ -424,6 +446,7 @@ sealed class Team : IDisposable
     {
         _session.Log("User", text);
         if (_options.LearnPreferences) _ = Learn(text);
+        _onlyLook = AsksToOnlyLook(text);
         Post(text);
     }
 
@@ -469,7 +492,7 @@ sealed class Team : IDisposable
             foreach (var task in news) task.Reported = true;
         }
         if (said == "" && news.Length == 0) return;
-        var message = new StringBuilder($"[Mode: {_permissions.Mode switch { Mode.Plan => "plan, so only study and plan", var m => $"{m.ToString().ToLowerInvariant()}, so start the work at once" }}]");
+        var message = new StringBuilder($"[Mode: {_permissions.Mode switch { Mode.Plan => "plan, so only study and plan", var m when _onlyLook => $"{m.ToString().ToLowerInvariant()}, but the user wants you to only look: find it out, answer yourself, and change nothing", var m => $"{m.ToString().ToLowerInvariant()}, so start the work at once" }}]");
         if (await _git.Summary() is var git && git != _lastGit) message.Append(' ').Append(_lastGit = git);
         if (busy.Length > 0) message.Append($" [Busy: {string.Join("; ", busy.Select(t => $"task {t.Id}, {t.Title}{(t.Territory.IsEmpty ? "" : $" ({t.Territory})")}"))}]");
         foreach (var task in news)

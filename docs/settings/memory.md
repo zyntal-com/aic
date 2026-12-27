@@ -25,12 +25,9 @@ Goes on with the last conversation in the folder. For one time: `aic --resume`, 
 
 ### Kept in
 
-`sessionFolder` · folder · default: `%TEMP%\\AIC`
+`sessionFolder` · folder · default: `%LOCALAPPDATA%\\AIC\\conversations`
 
 Where conversations and what you typed are kept, for every project folder. Counts after a restart.
-
-> [!NOTE]
-> Windows may clean up `%TEMP%`. Choose another folder, such as `%APPDATA%\AIC`, to keep them for good.
 
 ## What is remembered
 
