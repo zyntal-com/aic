@@ -82,7 +82,7 @@ sealed partial class Screen
         if (!Interactive) return;
         Console.InputEncoding = Encoding.Unicode;
         Console.TreatControlCAsInput = true;
-        _timer = new Timer(_ => { try { lock (_lock) if (_page != null || Tasks().Any() && _panel == null || Environment.TickCount64 - _lastDraw > 500) Draw(); } catch (Exception e) when (e is not OutOfMemoryException) { /* this picture is skipped, the next one comes in a moment */ } }, null, 100, 100);
+        _timer = new Timer(_ => { try { lock (_lock) if (_page != null || _aside != null || Tasks().Any() && _panel == null || Environment.TickCount64 - _lastDraw > 500) Draw(); } catch (Exception e) when (e is not OutOfMemoryException) { /* this picture is skipped, the next one comes in a moment */ } }, null, 100, 100);
     }
 
     public void Close()
@@ -91,7 +91,8 @@ sealed partial class Screen
         {
             _timer?.Dispose();
             _timer = null;
-            (_page, _panel, _splash) = (null, null, null);
+            (_page, _panel, _splash, _aside) = (null, null, null, null);
+            Mouse(false);
             ChooseScreen();
             if (Interactive) { Emit(Erase() + _above); _above.Clear(); }
         }
@@ -143,7 +144,7 @@ sealed partial class Screen
                 // Whoever is reading further up keeps the same text in front of them.
                 if (_back > 0) _back += _logLines.Count - before;
             }
-            if (_onSecondScreen) { _notInTerminal++; if (!IsCovered) Draw(); return; }
+            if (_onSecondScreen) { _notInTerminal++; if (!IsCovered || _aside != null) Draw(); return; }
             // The new text is written over the old bottom, which follows right below it. So nothing is ever empty in between.
             _above.Append(string.Concat(paint(WindowWidth).Select(l => l + "\e[K\r\n")));
             Draw();
@@ -271,6 +272,7 @@ sealed partial class Screen
     void PaintFull(List<string> lines, int width, int height, int cursorLine = -1, int column = 0)
     {
         while (lines.Count < height) lines.Add("");
+        if (_aside is { } aside && _panel == null && _splash == null) PutAside(aside, ref lines, ref width, height, ref cursorLine, ref column);
         var state = (width, height, cursorLine, column);
         var code = new StringBuilder();
         var fresh = _full.Length != height || _fullState.Item1 != width;
@@ -299,6 +301,11 @@ sealed partial class Screen
         var width = WindowWidth;
         if (_splash is { } splash) { DrawSplash(splash, width, height); return; }
         if (_panel is { } panel) { DrawPanel(panel, width, height); return; }
+        if (_aside != null)
+        {
+            _asideWidth = WidthOfAside(width);
+            if ((width -= _asideWidth) <= 0) { PaintFull([], 0, height); return; }
+        }
         var inner = width - 4;
         var lines = new List<string>();
 
@@ -313,12 +320,14 @@ sealed partial class Screen
         var (mode, edge) = Mode();
         lines.Add(Frame.Top(edge + mode, width, edge, _page != null ? Color.Dim + "Enter tells this agent" : _fixed && _back > 0 ? $"{Color.Warning}↓ {_back} lines below · PgDn or Esc" : ""));
         var lead = _prompt ?? "› ";
-        var typed = _input.ToString().Replace("\n", "⏎");
+        // What is being typed belongs to the window on the left while that is open.
+        var typed = (_aside != null ? _mainDraft : _input.ToString()).Replace("\n", "⏎");
+        var cursor = _aside != null ? typed.Length : _cursor;
         var room = Math.Max(5, inner - Width(lead) - 1);
-        var start = StartOf(typed, _cursor, room);
+        var start = StartOf(typed, cursor, room);
         lines.Add(Frame.Row($"{Color.Accent}{lead}{Color.Off}{(typed == "" && _prompt == null && _page == null ? Color.Dim + Fit("Type what you want, / for commands or @ for files", room) : Fit(typed[start..Math.Min(typed.Length, start + room * 2)], room))}", width, edge));
         var inputLine = lines.Count - 1;
-        var column = 2 + Width(lead) + Width(typed[start.._cursor]);
+        var column = 2 + Width(lead) + Width(typed[start..cursor]);
         if (_menu == null && _suggestions.Count > 0)
         {
             // In the fixed layout they stand above the input, so that the input itself does not move.
@@ -343,7 +352,7 @@ sealed partial class Screen
             lines.RemoveRange(0, drop);
             inputLine -= drop;
         }
-        if (_fixed) { DrawFixed(lines, inputLine, column, width, height); return; }
+        if (_fixed || _aside != null) { DrawFixed(lines, inputLine, column, width, height); return; }
         PaintBottom(lines, inputLine, column, width);
     }
 
@@ -416,7 +425,7 @@ sealed partial class Screen
         if (choices.Count > 0) yield return Frame.Middle(width, color);
         for (var i = 0; i < choices.Count; i++)
             yield return Frame.Row(Tint(Pad($"{(i == question.Selected ? "›" : " ")} {i + 1}. {Clean(choices[i].Label)}{(choices[i].Description == "" ? "" : $"  {Clean(choices[i].Description)}")}", inner), i == question.Selected ? Color.Selected : ""), width, color);
-        yield return Frame.Bottom(width, color, color + (choices.Count > 0 ? "↑↓ and Enter, or a number. Or type your own answer." : _input.Length > 0 ? "Send or clear your text first, then: y yes   n no   a always" : question.Seen ? "[y] yes   [n] no   [a] always" : "PgDn shows the rest. After that you can say yes.   [n] no"));
+        yield return Frame.Bottom(width, color, color + (_aside != null ? "Close the window on the left (Esc), then answer" : choices.Count > 0 ? "↑↓ and Enter, or a number. Or type your own answer." : _input.Length > 0 ? "Send or clear your text first, then: y yes   n no   a always" : question.Seen ? "[y] yes   [n] no   [a] always" : "PgDn shows the rest. After that you can say yes.   [n] no"));
     }
 
     string? _page;
@@ -624,9 +633,11 @@ sealed partial class Screen
                 var found = Choose("What you typed before", [.. latest.Select(t => new MenuItem(t.Replace('\n', ' '), "", "Type to search. Enter puts it in the input, where you can still change it."))]);
                 lock (_lock) { if (found >= 0) { Set(latest[found]); _suggestions = []; } Draw(); }
             }
-            var key = Console.ReadKey(intercept: true);
+            var key = NextKey();
             lock (_lock)
             {
+                // Before the questions: a "y" that begins a sentence here must never approve a command.
+                if (_aside != null) { AsideKey(key); if (!Console.KeyAvailable) Draw(); continue; }
                 if (AnswerWith(key)) { Draw(); continue; }
                 if (key is { Key: ConsoleKey.C, Modifiers: ConsoleModifiers.Control })
                 {
@@ -715,7 +726,7 @@ sealed partial class Screen
     void Refresh()
     {
         _selected = 0;
-        _suggestions = _prompt != null || _input.ToString() == _dismissed ? [] : Suggest(_input.ToString(0, _cursor));
+        _suggestions = _prompt != null || _aside != null || _input.ToString() == _dismissed ? [] : Suggest(_input.ToString(0, _cursor));
     }
 
     void EditKey(ConsoleKeyInfo key)

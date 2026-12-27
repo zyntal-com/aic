@@ -1266,4 +1266,18 @@ public sealed class Tests : IDisposable
         plan.Update("[ ] [ ]x]\n[x] Read the file. [done]\n[ ] Verify it (parse check).]]>\n[ ] Report the id, hidden-item handling]\n[ ] Look at array[0]");
         Assert.Equal(["Read the file.", "Verify it (parse check).", "Report the id, hidden-item handling", "Look at array[0]"], plan.Steps.Select(s => s.Text));
     }
+
+    [Fact]
+    public void Side_chat_can_only_look()
+    {
+        var files = new FileSession(new Workspace(_root));
+        var options = new Options();
+        var box = new Toolbox(files, new Permissions(options, (_, _) => Task.FromResult(Answer.Yes)), options, new Library(files.Workspace), new LongTermMemory(files.Workspace, false), new StyleGuide(files.Workspace, false), new Git(files.Workspace),
+            new Changelog(files.Workspace, options), new CodeMap(files.Workspace, options), null, "t", _ => { });
+        // Also when it would be given everything by mistake.
+        var names = SideChat.OnlyLooking([.. box.Reading(), .. box.Working()]).Select(t => t.Info.Name).ToList();
+        Assert.Contains("read_file", names);
+        Assert.Contains("find_code", names);
+        Assert.All(names, n => Assert.DoesNotMatch("write|edit|delete|run|web|plan|ask|changelog", n));
+    }
 }

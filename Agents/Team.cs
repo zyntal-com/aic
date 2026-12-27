@@ -86,7 +86,7 @@ sealed partial class Team : IDisposable
     /// <summary>How many tasks can work at the same time. Every one needs room for its instructions, a few files and a summary.</summary>
     public static int MostAtOnce(Options options, int contextSize) => Math.Clamp((contextSize - 8192) / 20480, 1, options.ParallelTasks);
 
-    public static int LanesFor(Options options) => options.ParallelTasks + 2;
+    public static int LanesFor(Options options) => options.ParallelTasks + 3;   // also the coordinator, the notes and /btw
 
     /// <param name="earlier">Tasks of before a new conversation or another model. They are over, but can still be undone and committed.</param>
     public Team(ModelEngine engine, Options options, Workspace workspace, Library library, LongTermMemory memory, StyleGuide style, Git git, Permissions permissions, Session session, Screen screen, List<McpConnection> servers, CodeMap map, Team? earlier = null)
@@ -116,7 +116,36 @@ sealed partial class Team : IDisposable
             },
             OnNotice = text => screen.Print("", text, Color.Dim),
         };
+        _side = new(() => new SideChat(engine, engine[options.ParallelTasks + 2], options, SideInstructions(),
+            say => new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, null, "/btw", say).Reading(), Situation));
         _loop = Task.Run(Listen);
+    }
+
+    readonly Lazy<SideChat> _side;
+
+    /// <summary>The conversation beside the work. It begins when it is used for the first time.</summary>
+    public SideChat Side => _side.Value;
+
+    string SideInstructions() => $"""
+        You are an experienced developer who talks with a colleague, the user, beside the work. A team of AI programmers works on the project in the meantime, in the same console app. You are not part of that team and it does not hear you.
+
+        - Answer questions, explain code and choices, compare ways to do something, give your honest opinion, and say so when you do not know.
+        - You can look into the project with your functions, and you cannot change or run anything. When the user wants a change, say how you would do it, and that they can close this window and ask the team for it.
+        - Look things up before you say something about this project. Read no more than you need: the answer should come quickly.
+        - The window is narrow. Keep it short, in plain text without tables, with small pieces of code only where they help.
+        - Answer in the language of the user.
+
+        {_library.ProjectRules()}
+        # The project: {_workspace.Root}
+        {_workspace.Overview(Math.Clamp(_engine.ContextSize / 2000, 20, 80))}
+        """;
+
+    /// <summary>What was said to the coordinator and what the tasks are doing.</summary>
+    string Situation()
+    {
+        var tasks = string.Join('\n', Tasks.TakeLast(8).Select(t => $"- Task {t.Id}, {t.Title} ({t.Role.Name}): {t.State.ToString().ToLowerInvariant()}{(t.State == State.Running && t.Toolbox?.OpenSteps is { Length: > 0 } open ? $". Still to do: {open.Replace('\n', ' ')}" : "")}{(t.Files.Changed.Any() ? $". Changed: {string.Join(", ", t.Files.Changed.Take(12))}" : "")}"));
+        var said = _session.Recall(Math.Min(8000, _engine.ContextSize / 8));
+        return $"{(tasks == "" ? "No tasks." : tasks)}{(said.Trim() == "" ? "" : $"\n\nThe end of the conversation between the user and the coordinator:\n{said}")}";
     }
 
     string CoordinatorInstructions(string earlier)
@@ -546,6 +575,7 @@ sealed partial class Team : IDisposable
     public void Dispose()
     {
         _closing.Cancel();
+        if (_side.IsValueCreated) _side.Value.Dispose();
         foreach (var task in Tasks.Where(t => !t.IsOver)) task.Cancel.Cancel();
         _inbox.Writer.TryComplete();
         try { _loop.Wait(3000); } catch (AggregateException) { }
