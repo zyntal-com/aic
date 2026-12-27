@@ -9,6 +9,22 @@ with aic 0.2.0 while it was being finished.
 > These are single runs, by the makers of aic, and a model does not do the same thing twice. Take them as a first impression and not as a
 > ranking. [Try it on your own card](#try-it-yourself), and [tell us](https://github.com/zyntal-com/aic/issues) what you get.
 
+## Which model should I take?
+
+| Your graphics card | Take | Why |
+|---|---|---|
+| **12 GB or more** | **MiniCPM5 15B IQ3_M** | The best and the fastest in our tests. 11.3 GB with 256k of context |
+| **16 GB**, and you want to try another one | Gemma 4 12B QAT Q4_0, with thinking on | Did well with thinking in an older version of aic. 10.5 GB |
+| **8 to 10 GB** | MiniCPM5 15B IQ3_M with a smaller context, or a part of it in [normal memory](#part-of-the-model-in-normal-memory) | 8.0 GB with 32k of context. 8.2 GB with 256k and half of the experts in normal memory, but slower |
+
+`/model`, tab *Recommended*, downloads them for you.
+
+In `aic --bench`, four small programming tasks at once and judged by running the result, MiniCPM5 15B IQ3_M passed 3 of 4 with this version, in 4:35 and with 151
+tokens per second in total. The new class in C# was too much for it: it was not ready after 80 steps. In two earlier runs it passed all four.
+
+> [!NOTE]
+> **A comparison of more models with this version comes later.** Until then there are the [earlier measurements](models.md#what-we-measured).
+
 ## Work in real projects
 
 With MiniCPM5 15B IQ3_M and 256k of context. We compared every answer with the code itself.

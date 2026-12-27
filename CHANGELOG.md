@@ -6,10 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.2.0] - 2026-12-27
 
-**Please update: 0.1.0 could run some commands without asking you.** This version is the result of checking the whole project, and of the first tests with
-real work in a large project. [See what it did](https://github.com/zyntal-com/aic/blob/main/docs/results.md), also where it failed.
-
-The highlights:
+Checked from top to bottom, and tried with real work in a large project. [See what it did](https://github.com/zyntal-com/aic/blob/main/docs/results.md), also where it failed.
 
 - **Finds its way in large projects.** A map of your code tells the agents where everything is. In a project with 1,165 code files it found the right method
   in 10 seconds.
