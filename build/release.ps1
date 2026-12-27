@@ -12,7 +12,7 @@ dotnet publish (Join-Path $root 'AiCoding.csproj') -c Release -r win-x64 --self-
 if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
 
 # Forgetting one of these would only show on the PC of somebody else.
-foreach ($name in 'aic.exe', 'coreclr.dll', 'native\vulkan\bin\llama.dll', 'native\vulkan\bin\ggml-vulkan.dll', 'practices\csharp.md', 'styles\csharp.json', 'roles\coder.md', 'commands\init.md', 'skills\readme.md', 'uninstall.ps1', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'licenses\LLVM-OpenMP.txt') {
+foreach ($name in 'aic.exe', 'coreclr.dll', 'native\vulkan\bin\llama.dll', 'native\vulkan\bin\ggml-vulkan.dll', 'practices\csharp.md', 'styles\csharp.json', 'roles\coder.md', 'commands\init.md', 'skills\readme.md', 'starters\maze-game-pygame.md', 'starters\maze-game-pygame\game.py', 'uninstall.ps1', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'licenses\LLVM-OpenMP.txt') {
     if (-not (Test-Path -LiteralPath (Join-Path $files $name))) { throw "$name is missing from the release." }
 }
 $version = (Get-Content (Join-Path $root 'version.txt') -Raw).Trim()

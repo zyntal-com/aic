@@ -1195,7 +1195,7 @@ public sealed class Tests : IDisposable
     }
 
     [Theory]
-    [InlineData("cd web && node a.js", false)]
+    [InlineData("cd web && node a.js | head -3", false)]
     [InlineData("npx x 2>&1 | head -5", false)]
     [InlineData("npm init -y >/dev/null", false)]
     [InlineData("cat -n a.txt; echo 1", false)]
@@ -1312,5 +1312,40 @@ public sealed class Tests : IDisposable
         var library = new Library(new Workspace(_root));
         Assert.Contains(library.PracticesIn("Create a pacman game in python with pygame"), p => p.Name == "games");
         Assert.DoesNotContain(library.PracticesIn("Add a login to the website"), p => p.Name == "games");
+    }
+
+    [Theory]
+    [InlineData("pygame pacman game  startup screen, main menu, 5 levels (coder)", true)]
+    [InlineData("Just the design/plan for the pacman game (explorer)", false)]
+    [InlineData("Check if pygame is installed and report", false)]
+    [InlineData("Pygame", false)]
+    [InlineData("Classic maze with four ghosts and power pellets", false)]
+    public void What_was_said_is_not_asked_again(string choice, bool said) =>
+        Assert.Equal(said, Toolbox.IsAlreadySaid(choice, "Create a pacman game in pyton with py game lib ...startup screen, main menu and 5 different levels"));
+
+    [Fact]
+    public async Task Starters_are_found_and_put_in_the_project_once()
+    {
+        var workspace = new Workspace(_root);
+        var library = new Library(workspace);
+        Assert.Equal("maze-game-pygame", library.StarterFor("Create a pacman game in pyton with py game lib")?.Name);
+        Assert.Null(library.StarterFor("Create a pacman game in the browser with JavaScript"));
+        Assert.Null(library.StarterFor("Add a login in Python"));
+        var options = new Options();
+        var files = new FileSession(workspace);
+        var box = new Toolbox(files, new Permissions(options, (_, _) => Task.FromResult(Answer.Yes)), options, library, new LongTermMemory(workspace, false), new StyleGuide(workspace, false), new Git(workspace), new Changelog(workspace, options), new CodeMap(workspace, options), null, "t", _ => { });
+        var use = box.Working().Single(t => t.Info.Name == "use_starter");
+        var said = await use.Run(new(new() { ["name"] = "maze-game-pygame", ["folder"] = "app" }), default);
+        Assert.Contains("app/game.py", said);
+        Assert.Equal(File.ReadAllText(Path.Combine(Options.Home, "starters", "maze-game-pygame", "game.py")), File.ReadAllText(Path.Combine(_root, "app", "game.py")));
+        await Assert.ThrowsAsync<ToolException>(() => use.Run(new(new() { ["name"] = "maze-game-pygame", ["folder"] = "app" }), default));
+        await Assert.ThrowsAsync<ToolException>(() => use.Run(new(new() { ["name"] = "maze-game-pygame", ["folder"] = "../out" }), default));
+        // The same once more under another name is refused, and something else is not.
+        var write = box.Working().Single(t => t.Info.Name == "write_file");
+        var again = File.ReadAllText(Path.Combine(_root, "app", "game.py")).Replace("Maze", "Pacman") + "\nprint(1)\n";
+        Assert.Contains("app/game.py once more", (await Assert.ThrowsAsync<ToolException>(() => write.Run(new(new() { ["path"] = "pacman.py", ["content"] = again }), default))).Message);
+        Assert.Contains("Written", await write.Run(new(new() { ["path"] = "notes.txt", ["content"] = string.Join('\n', Enumerable.Range(1, 60).Select(i => $"this is another line, number {i}")) }), default));
+        files.Swap(undo: true);
+        Assert.False(File.Exists(Path.Combine(_root, "app", "game.py")));
     }
 }

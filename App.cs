@@ -741,7 +741,7 @@ sealed class App : IDisposable
 
     void ShowLibrary()
     {
-        foreach (var kind in (string[])["practices", "roles", "skills", "commands"])
+        foreach (var kind in (string[])["practices", "roles", "skills", "commands", "starters"])
             Say($"{kind}: {string.Join(", ", _library.All(kind).Select(d => d.Name))}");
         Say($"They are text files in {Options.Home}. A file with the same name in {Options.UserFolder}\\<kind> goes before it, and one in .aicoding\\<kind> of your project goes first.", Color.Dim);
     }

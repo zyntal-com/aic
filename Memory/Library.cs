@@ -10,6 +10,9 @@ record Document(string Name, string Text, Dictionary<string, string> Settings)
     /// <summary>It came with the project, and so perhaps from somebody else.</summary>
     public bool FromProject { get; init; }
 
+    /// <summary>The folder with the same name beside it, for a kind that comes with files.</summary>
+    public string Folder { get; init; } = "";
+
     public string Get(string setting, string fallback = "") => Settings.GetValueOrDefault(setting, fallback);
 
     public static Document Read(string path)
@@ -22,7 +25,7 @@ record Document(string Name, string Text, Dictionary<string, string> Settings)
                 if (line.Split(':', 2) is [var key, var value]) settings[key.Trim()] = value.Trim();
             text = text[head.Length..];
         }
-        return new(Path.GetFileNameWithoutExtension(path), text.Trim(), settings);
+        return new(Path.GetFileNameWithoutExtension(path), text.Trim(), settings) { Folder = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path)) };
     }
 }
 
@@ -33,7 +36,7 @@ record Document(string Name, string Text, Dictionary<string, string> Settings)
 /// </summary>
 sealed class Library(Workspace workspace)
 {
-    /// <param name="kind">practices, roles, skills or commands: the name of the folder.</param>
+    /// <param name="kind">practices, roles, skills, commands or starters: the name of the folder.</param>
     public List<Document> All(string kind) =>
         [.. new[] { Path.Combine(workspace.DataFolder, kind), Path.Combine(Options.UserFolder, kind), Path.Combine(Options.Home, kind) }.Where(Directory.Exists)
             .SelectMany(d => Directory.GetFiles(d, "*.md")).DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
@@ -54,6 +57,14 @@ sealed class Library(Workspace workspace)
         // "c#" and "asp.net" are not words to a computer.
         foreach (var special in (string[])["c#", ".net", "asp.net", "f#"]) if (task.Contains(special, StringComparison.OrdinalIgnoreCase)) words.Add(special);
         return [.. All("practices").Where(p => p.Get("always") == "true" || words.Any(w => Lists(p, w.StartsWith('.') && w != ".net" ? "extensions" : "words", w)))];
+    }
+
+    /// <summary>A tested beginning for what is asked, or null. A small model changes something that works much better than it begins from nothing.</summary>
+    public Document? StarterFor(string task)
+    {
+        var words = Regex.Matches(task.ToLowerInvariant(), @"[a-zæøå]+(?:-[a-zæøå]+)*").Select(m => m.Value).ToHashSet();
+        bool Any(Document d, string setting) => d.Get(setting).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Any(words.Contains);
+        return All("starters").FirstOrDefault(s => Directory.Exists(s.Folder) && Any(s, "words") && (s.Get("needs") == "" || Any(s, "needs")));
     }
 
     /// <summary>The file with the rules of the project, or null. Written by /init, or by another AI tool.</summary>

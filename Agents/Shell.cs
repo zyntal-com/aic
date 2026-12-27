@@ -31,8 +31,10 @@ static class Shell
         // What stands in quotes is for another program.
         var bare = Regex.Replace(command, "\"(?:[^\"`]|`.)*\"|'[^']*'", "''");
         // The programs of Git are the real ones.
-        var hints = Bash.Where(b => b.Form.IsMatch(bare) && !(b.Instead.Contains("grep") && Find("grep") != null)).Select(b => b.Instead).ToList();
-        return hints.Count == 0 ? null : $"This is Windows PowerShell 5.1 and not bash, so this was not run. {string.Join(' ', hints)}";
+        // PowerShell 7 knows && and ||.
+        var isNew = Program.EndsWith("pwsh.exe", StringComparison.OrdinalIgnoreCase);
+        var hints = Bash.Where(b => b.Form.IsMatch(bare) && !(isNew && b.Instead.Contains("&&")) && !(b.Instead.Contains("grep") && Find("grep") != null)).Select(b => b.Instead).ToList();
+        return hints.Count == 0 ? null : $"This is {(isNew ? "PowerShell 7" : "Windows PowerShell 5.1")} and not bash, so this was not run. {string.Join(' ', hints)}";
     }
 
     static readonly SemaphoreSlim Builds = new(1);
