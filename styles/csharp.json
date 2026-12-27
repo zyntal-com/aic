@@ -1,0 +1,254 @@
+{
+  "title": "C#",
+  "extensions": [
+    ".cs"
+  ],
+  "options": [
+    {
+      "key": "documentation",
+      "label": "XML comments",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "public",
+          "rule": "Put an XML documentation comment (/// <summary>) above every public and protected type and member, with <param>, <returns> and <exception> where they say something useful.",
+          "check": {
+            "lines": "^\\s*(?:(?:public|protected(?: internal)?)\\s+)(?!.*\\boverride\\b)(?:[\\w<>\\[\\],.?()]+\\s+)*[\\w<>\\[\\],.?]+.*(?:[({;=]|=>|$)",
+            "before": "^\\s*///",
+            "what": "an XML comment (/// <summary>)"
+          }
+        },
+        {
+          "name": "everything",
+          "rule": "Put an XML documentation comment (/// <summary>) above every type and every member, also private ones, with <param>, <returns> and <exception> where they say something useful.",
+          "check": {
+            "lines": "^\\s*(?:(?:public|protected|private|internal)\\s+)(?!.*\\boverride\\b)(?:[\\w<>\\[\\],.?()]+\\s+)*[\\w<>\\[\\],.?]+.*(?:[({;=]|=>|$)",
+            "before": "^\\s*///",
+            "what": "an XML comment (/// <summary>)"
+          }
+        },
+        {
+          "name": "none",
+          "rule": "Do not write XML documentation comments.",
+          "check": {
+            "forbid": "^\\s*///"
+          }
+        }
+      ]
+    },
+    {
+      "key": "var",
+      "label": "var or types",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "always the type",
+          "rule": "Always write the explicit type, never var.",
+          "check": {
+            "forbid": "(?<![\\w@])var\\s+[\\w(]"
+          }
+        },
+        {
+          "name": "var when obvious",
+          "rule": "Use var only when the type is visible on the same line. Otherwise write the type."
+        },
+        {
+          "name": "always var",
+          "rule": "Use var for all local variables where the language allows it."
+        }
+      ]
+    },
+    {
+      "key": "braces",
+      "label": "Braces",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "always",
+          "rule": "Always put braces around the body of if, else, for, foreach, while and using, also for one line.",
+          "check": {
+            "forbid": "^\\s*(?:if|foreach|for|while)\\s*\\(.*\\)\\s*[^\\s{(/&|?].*;\\s*$"
+          }
+        },
+        {
+          "name": "not for one line",
+          "rule": "Leave out the braces around a body of one single line."
+        }
+      ]
+    },
+    {
+      "key": "namespaces",
+      "label": "Namespaces",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "one line",
+          "rule": "Use file-scoped namespaces: namespace A.B;",
+          "check": {
+            "forbid": "^\\s*namespace\\s+[\\w.]+\\s*(?:\\{.*)?$"
+          }
+        },
+        {
+          "name": "with braces",
+          "rule": "Use namespaces with braces.",
+          "check": {
+            "forbid": "^\\s*namespace\\s+[\\w.]+\\s*;"
+          }
+        }
+      ]
+    },
+    {
+      "key": "fields",
+      "label": "Private fields",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "_name",
+          "rule": "Name private fields _camelCase."
+        },
+        {
+          "name": "name",
+          "rule": "Name private fields camelCase without an underscore, and use this. where needed.",
+          "check": {
+            "forbid": "^\\s*private\\s+(?!const|static)[\\w<>\\[\\],.? ]+\\s_\\w+\\s*[;=]"
+          }
+        },
+        {
+          "name": "m_name",
+          "rule": "Name private fields m_camelCase."
+        }
+      ]
+    },
+    {
+      "key": "expressions",
+      "label": "Short members with =>",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "where possible",
+          "rule": "Write members that are one expression with =>."
+        },
+        {
+          "name": "properties only",
+          "rule": "Use => for properties only, and a block for methods."
+        },
+        {
+          "name": "never",
+          "rule": "Never use => for members. Always write a block.",
+          "check": {
+            "forbid": "^\\s*(?:public|private|protected|internal)\\b[^=\\\"]*=>"
+          }
+        }
+      ]
+    },
+    {
+      "key": "regions",
+      "label": "#region",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "never",
+          "rule": "Never use #region.",
+          "check": {
+            "forbid": "^\\s*#region"
+          }
+        },
+        {
+          "name": "in large classes",
+          "rule": "Group the members of large classes with #region."
+        }
+      ]
+    },
+    {
+      "key": "async",
+      "label": "Names of async methods",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "with Async",
+          "rule": "End the names of methods that return a Task with Async."
+        },
+        {
+          "name": "without Async",
+          "rule": "Do not end the names of methods with Async."
+        }
+      ]
+    },
+    {
+      "key": "indent",
+      "label": "Indentation",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "4 spaces",
+          "rule": "Indent with 4 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "2 spaces",
+          "rule": "Indent with 2 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "tabs",
+          "rule": "Indent with tabs.",
+          "check": {
+            "forbid": "^ {2,}(?![ *])"
+          }
+        }
+      ]
+    },
+    {
+      "key": "lineLength",
+      "label": "Longest line",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "100",
+          "rule": "Keep lines at most 100 characters long.",
+          "check": {
+            "maxLine": 100
+          }
+        },
+        {
+          "name": "120",
+          "rule": "Keep lines at most 120 characters long.",
+          "check": {
+            "maxLine": 120
+          }
+        },
+        {
+          "name": "140",
+          "rule": "Keep lines at most 140 characters long.",
+          "check": {
+            "maxLine": 140
+          }
+        }
+      ]
+    }
+  ]
+}

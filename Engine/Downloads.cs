@@ -1,0 +1,264 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace AiCoding.Engine;
+
+record RemoteModel(string Id, long Downloads, int Likes, DateTimeOffset Updated, bool Gated, string Architecture, int Context, double Parameters, string? Template)
+{
+    public Fit Fit => ModelKind.Judge(Architecture, Template);
+}
+
+record RemoteFile(string Name, long Size);
+
+/// <summary>Finds models on Hugging Face. Public models need no account.</summary>
+static class HuggingFace
+{
+    static readonly HttpClient Web = new(new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All }) { Timeout = Timeout.InfiniteTimeSpan };
+
+    public static async Task<HttpResponseMessage> Get(string address, long? from, long? to, CancellationToken cancel)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, address);
+        if (from != null) request.Headers.Range = new RangeHeaderValue(from, to);
+        // Only needed for models that ask for an account. It is not sent along when the site refers to another one.
+        if (Environment.GetEnvironmentVariable("HF_TOKEN") is { Length: > 0 } token) request.Headers.Authorization = new("Bearer", token);
+        var response = await Web.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
+        if (response.IsSuccessStatusCode) return response;
+        var code = response.StatusCode;
+        response.Dispose();
+        throw new IOException(code switch
+        {
+            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "This model asks for an account. Accept its terms on huggingface.co, make a token there, and put it in the environment variable HF_TOKEN.",
+            HttpStatusCode.NotFound => "Hugging Face does not know this model.",
+            HttpStatusCode.TooManyRequests => "Hugging Face asks to wait a moment.",
+            _ => $"Hugging Face answered {(int)code}.",
+        });
+    }
+
+    static async Task<JsonDocument> Json(string address, CancellationToken cancel)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        using var response = await Get(address, null, null, limit.Token);
+        return await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(limit.Token), cancellationToken: limit.Token);
+    }
+
+    /// <param name="sort">downloads, likes or lastModified.</param>
+    public static async Task<List<RemoteModel>> Search(string text, string sort, CancellationToken cancel)
+    {
+        using var json = await Json($"https://huggingface.co/api/models?search={Uri.EscapeDataString(text)}&filter=gguf&sort={sort}&direction=-1&limit=40&expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=gated&expand[]=gguf", cancel);
+        return [.. json.RootElement.EnumerateArray().Select(m =>
+        {
+            var gguf = m.TryGetProperty("gguf", out var g) && g.ValueKind == JsonValueKind.Object ? g : default;
+            double Number(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
+            return new RemoteModel(m.GetProperty("id").GetString()!, (long)Number(m, "downloads"), (int)Number(m, "likes"),
+                m.TryGetProperty("lastModified", out var t) && t.TryGetDateTimeOffset(out var time) ? time : default,
+                m.TryGetProperty("gated", out var gated) && gated.ValueKind != JsonValueKind.False,
+                gguf.ValueKind == JsonValueKind.Object && gguf.TryGetProperty("architecture", out var a) ? a.GetString() ?? "" : "", (int)Number(gguf, "context_length"), Number(gguf, "total"),
+                gguf.ValueKind != JsonValueKind.Object ? null : gguf.TryGetProperty("chat_template", out var c) ? c.GetString() : "");
+        })];
+    }
+
+    public static bool IsRepository(string text) => Regex.IsMatch(text, @"^[\w.\-]+/[\w.\-]+$");
+
+    /// <summary>The versions of a model that can be used here, the smallest first.</summary>
+    public static async Task<List<RemoteFile>> Versions(string repository, CancellationToken cancel)
+    {
+        if (!IsRepository(repository)) throw new ArgumentException("Write the model as owner/name, as on huggingface.co.");
+        using var json = await Json($"https://huggingface.co/api/models/{repository}/tree/main?recursive=true", cancel);
+        return [.. json.RootElement.EnumerateArray().Select(f => new RemoteFile(f.GetProperty("path").GetString()!, f.TryGetProperty("size", out var size) ? size.GetInt64() : 0))
+            .Where(f => Models.IsModel(f.Name) && !Regex.IsMatch(f.Name, @"imatrix|-\d{5}-of-\d{5}", RegexOptions.IgnoreCase)).OrderBy(f => f.Size)];
+    }
+
+    public static string Address(string repository, string file) => $"https://huggingface.co/{repository}/resolve/main/{string.Join('/', file.Split('/').Select(Uri.EscapeDataString))}";
+
+    /// <summary>Reads what a model says about itself, without downloading it.</summary>
+    public static async Task<Gguf?> Look(string repository, string file, CancellationToken cancel)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        using var response = await Get(Address(repository, file), 0, (1 << 20) - 1, limit.Token);
+        var start = new MemoryStream();
+        var buffer = new byte[1 << 16];
+        await using var stream = await response.Content.ReadAsStreamAsync(limit.Token);
+        for (int count; start.Length < 1 << 20 && (count = await stream.ReadAsync(buffer, limit.Token)) > 0;) start.Write(buffer, 0, count);
+        start.Position = 0;
+        return Gguf.Read(start);
+    }
+}
+
+enum DownloadState { Waiting, Busy, Paused, Failed, Done }
+
+/// <summary>One download. It can be paused, and goes on where it was, also after a restart.</summary>
+sealed class Download(string repository, string file, string target)
+{
+    public string Repository => repository;
+    public string File => file;
+    public string Target => target;
+    public string Name => Path.GetFileNameWithoutExtension(target);
+    public volatile DownloadState State = DownloadState.Waiting;
+    public long Have, Total;
+    /// <summary>Bytes per second.</summary>
+    public double Speed;
+    public string Problem = "";
+    internal CancellationTokenSource? Cancel;
+
+    public string Describe()
+    {
+        const double gb = 1 << 30;
+        var part = Total > 0 ? Have / (double)Total : 0;
+        var full = (int)(part * 14);
+        return State switch
+        {
+            DownloadState.Done => $"done, {Total / gb:F1} GB",
+            DownloadState.Failed => $"failed at {part:P0}: {Problem}",
+            _ => $"{new string('▰', full)}{new string('▱', 14 - full)} {part:P0}  {Have / gb:F1} of {Total / gb:F1} GB" + State switch
+            {
+                DownloadState.Busy when Speed > 0 => $"  {Speed / 1e6:F0} MB/s  {TimeSpan.FromSeconds(Math.Min((Total - Have) / Speed, 86400)):h\\:mm\\:ss} left",
+                DownloadState.Paused => "  paused", DownloadState.Waiting => "  waiting", _ => "",
+            },
+        };
+    }
+}
+
+/// <summary>Downloads models one after the other, in the background.</summary>
+sealed class Downloads(Options options)
+{
+    readonly List<Download> _all = [];
+    readonly Lock _lock = new();
+    bool _running;
+
+    /// <summary>Called when something begins, ends or fails.</summary>
+    public Action<Download>? OnChange { get; set; }
+
+    public static string FolderOf(Options options) => Path.GetFullPath(Environment.ExpandEnvironmentVariables(options.DownloadFolder), Options.UserFolder);
+    public string Folder => FolderOf(options);
+
+    public Download[] All { get { lock (_lock) return [.. _all]; } }
+    public Download? Current => All.FirstOrDefault(d => d.State == DownloadState.Busy);
+
+    sealed record Note(string Repository, string File, long Total);
+
+    /// <summary>Finds downloads that were not finished the last time.</summary>
+    public void FindUnfinished()
+    {
+        if (!Directory.Exists(Folder)) return;
+        foreach (var note in Directory.GetFiles(Folder, "*.part.json"))
+            try
+            {
+                if (JsonSerializer.Deserialize<Note>(System.IO.File.ReadAllText(note)) is not { } n || !HuggingFace.IsRepository(n.Repository)) continue;
+                var target = Path.Combine(Folder, Path.GetFileName(n.File));
+                lock (_lock) if (_all.All(d => d.Target != target)) _all.Add(new(n.Repository, n.File, target) { State = DownloadState.Paused, Total = n.Total, Have = System.IO.File.Exists(target + ".part") ? new FileInfo(target + ".part").Length : 0 });
+            }
+            catch (Exception e) when (e is IOException or JsonException) { /* not ours, or broken; a new download makes it again */ }
+    }
+
+    public Download Start(string repository, string file, long size)
+    {
+        var target = Path.Combine(Folder, Path.GetFileName(file));
+        Download download;
+        lock (_lock)
+        {
+            download = _all.FirstOrDefault(d => d.Target.Equals(target, StringComparison.OrdinalIgnoreCase))!;
+            if (download == null) _all.Add(download = new(repository, file, target) { Total = size });
+            if (download.State is DownloadState.Busy or DownloadState.Done && System.IO.File.Exists(target)) return download;
+            if (download.State != DownloadState.Busy) download.State = DownloadState.Waiting;
+        }
+        _ = Task.Run(Work);
+        return download;
+    }
+
+    public void Pause(Download download)
+    {
+        if (download.State == DownloadState.Waiting) download.State = DownloadState.Paused;
+        download.Cancel?.Cancel();
+    }
+
+    /// <summary>Stops a download and throws away what there is of it.</summary>
+    public void Remove(Download download)
+    {
+        Pause(download);
+        SpinWait.SpinUntil(() => download.State != DownloadState.Busy, 3000);
+        lock (_lock) _all.Remove(download);
+        if (download.State == DownloadState.Done) return;   // the finished model itself stays
+        System.IO.File.Delete(download.Target + ".part");
+        System.IO.File.Delete(download.Target + ".part.json");
+    }
+
+    public void PauseAll() { foreach (var d in All) if (d.State is DownloadState.Busy or DownloadState.Waiting) Pause(d); }
+
+    async Task Work()
+    {
+        lock (_lock) { if (_running) return; _running = true; }
+        while (true)
+        {
+            Download? next;
+            lock (_lock)
+            {
+                next = _all.FirstOrDefault(d => d.State == DownloadState.Waiting);
+                if (next == null) { _running = false; return; }
+                next.State = DownloadState.Busy;
+                next.Cancel = new();
+            }
+            OnChange?.Invoke(next);
+            try { await Fetch(next, next.Cancel.Token); next.State = DownloadState.Done; }
+            catch (OperationCanceledException) { next.State = DownloadState.Paused; }
+            catch (Exception e) when (e is IOException or HttpRequestException or UnauthorizedAccessException) { (next.Problem, next.State) = (e.Message, DownloadState.Failed); }
+            next.Speed = 0;
+            OnChange?.Invoke(next);
+        }
+    }
+
+    static async Task Fetch(Download d, CancellationToken cancel)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(d.Target)!);
+        if (System.IO.File.Exists(d.Target)) return;
+        var part = d.Target + ".part";
+        for (var attempt = 1; ; attempt++)
+            try
+            {
+                d.Have = System.IO.File.Exists(part) ? new FileInfo(part).Length : 0;
+                if (d.Total > 0 && d.Have > d.Total) { System.IO.File.Delete(part); d.Have = 0; }
+                if (d.Total == 0 || d.Have < d.Total)
+                {
+                    using var response = await HuggingFace.Get(HuggingFace.Address(d.Repository, d.File), d.Have > 0 ? d.Have : null, null, cancel);
+                    if (response.StatusCode != HttpStatusCode.PartialContent) d.Have = 0;
+                    d.Total = d.Have + (response.Content.Headers.ContentLength ?? throw new IOException("Hugging Face does not say how large it is."));
+                    var free = new DriveInfo(Path.GetPathRoot(d.Target)!).AvailableFreeSpace;
+                    if (d.Total - d.Have > free - (2L << 30)) throw new IOException($"there is not enough room on the disk ({free / (double)(1 << 30):F0} GB free)");
+                    Files.WriteSafely(part + ".json", JsonSerializer.Serialize(new Note(d.Repository, d.File, d.Total)));
+
+                    await using var output = new FileStream(part, d.Have > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20);
+                    await using var input = await response.Content.ReadAsStreamAsync(cancel);
+                    var buffer = new byte[1 << 20];
+                    var (clock, before) = (Stopwatch.StartNew(), d.Have);
+                    while (true)
+                    {
+                        // A connection that says nothing for a minute is broken.
+                        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                        limit.CancelAfter(TimeSpan.FromMinutes(1));
+                        int count;
+                        try { count = await input.ReadAsync(buffer, limit.Token); }
+                        catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new IOException("the connection was lost"); }
+                        if (count == 0) break;
+                        await output.WriteAsync(buffer.AsMemory(0, count), cancel);
+                        d.Have += count;
+                        if (clock.ElapsedMilliseconds < 1000) continue;
+                        var now = (d.Have - before) / clock.Elapsed.TotalSeconds;
+                        d.Speed = d.Speed == 0 ? now : d.Speed * 0.7 + now * 0.3;
+                        (before, clock) = (d.Have, Stopwatch.StartNew());
+                    }
+                }
+                if (d.Have != d.Total) throw new IOException("the connection was lost");
+                await using (var check = System.IO.File.OpenRead(part)) if (Gguf.Read(check) == null) throw new InvalidDataException();
+                System.IO.File.Move(part, d.Target);
+                System.IO.File.Delete(part + ".json");
+                return;
+            }
+            catch (InvalidDataException) { System.IO.File.Delete(part); throw new IOException("the file is not a model"); }
+            catch (Exception e) when (e is IOException or HttpRequestException && attempt < 5 && d.Have > 0 && !cancel.IsCancellationRequested && e.Message.Contains("connection"))
+            { await Task.Delay(TimeSpan.FromSeconds(attempt * 3), cancel); }
+    }
+}

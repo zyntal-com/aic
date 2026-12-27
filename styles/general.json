@@ -1,0 +1,99 @@
+{
+  "title": "All languages",
+  "extensions": [],
+  "options": [
+    {
+      "key": "commentLanguage",
+      "label": "Language of comments",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "English",
+          "rule": "Write all comments and documentation in English."
+        },
+        {
+          "name": "Danish",
+          "rule": "Write all comments and documentation in Danish."
+        },
+        {
+          "name": "as the user",
+          "rule": "Write comments in the language that the user writes in."
+        }
+      ]
+    },
+    {
+      "key": "comments",
+      "label": "How many comments",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "almost none",
+          "rule": "Write no comments, except for what would surprise an experienced reader. Documentation comments that are asked for elsewhere stay."
+        },
+        {
+          "name": "why only",
+          "rule": "Comment only why something is done, never what the code does."
+        },
+        {
+          "name": "many",
+          "rule": "Explain every block of code with a short comment, so that a beginner can follow it."
+        }
+      ]
+    },
+    {
+      "key": "tests",
+      "label": "Tests",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "always",
+          "rule": "Write or extend automated tests with every change of behaviour, in the test framework of the project."
+        },
+        {
+          "name": "only when asked",
+          "rule": "Do not add test files unless the task asks for them."
+        }
+      ]
+    },
+    {
+      "key": "functions",
+      "label": "Length of functions",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "short",
+          "rule": "Keep functions under about 30 lines. Split longer ones into well-named parts."
+        },
+        {
+          "name": "very short",
+          "rule": "Keep functions under about 15 lines."
+        }
+      ]
+    },
+    {
+      "key": "dependencies",
+      "label": "New packages",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "never",
+          "rule": "Never add a package or library. Use what the language and the project already have."
+        },
+        {
+          "name": "only when needed",
+          "rule": "Add a package only when writing it yourself would be unreasonable, and say so in the report."
+        }
+      ]
+    }
+  ]
+}

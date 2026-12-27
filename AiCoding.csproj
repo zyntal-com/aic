@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>aic</AssemblyName>
+    <RootNamespace>AiCoding</RootNamespace>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)version.txt').Trim())</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>aic</Product>
+    <Company>Zyntal.com</Company>
+    <Copyright>Copyright (c) 2026 Zyntal.com</Copyright>
+    <Description>A team of AI programmers in your console, running on your own graphics card.</Description>
+    <RepositoryUrl>https://github.com/zyntal-com/aic</RepositoryUrl>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <!-- What the program needs beside it. From the source it finds these in the folders above it. -->
+  <ItemGroup Condition="'$(ForRelease)' == 'true'">
+    <Content Include="practices\**;roles\**;skills\**;commands\**;styles\**;native\vulkan\**;LICENSE;THIRD-PARTY-NOTICES.txt;licenses\**;README.md;uninstall.ps1" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- LLamaSharp and the engine in native must match: see setup.ps1 before upgrading. -->
+    <PackageReference Include="LLamaSharp" Version="1.1.2" />
+    <InternalsVisibleTo Include="tests" />
+    <!-- Folders with other programs or data in them. -->
+    <Compile Remove="tests\**;logs\**;publish\**;data\**;models\**;native\**;.aicoding\**" />
+  </ItemGroup>
+
+</Project>

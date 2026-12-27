@@ -1,0 +1,90 @@
+{
+  "title": "HTML",
+  "extensions": [
+    ".html",
+    ".htm",
+    ".cshtml",
+    ".razor"
+  ],
+  "options": [
+    {
+      "key": "inline",
+      "label": "Inline style and script",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "never",
+          "rule": "Never use style attributes or inline event handlers such as onclick.",
+          "check": {
+            "forbid": "\\sstyle\\s*=\\s*[\\\"']|\\son(?:click|change|submit|load|input)\\s*="
+          }
+        }
+      ]
+    },
+    {
+      "key": "closing",
+      "label": "Empty elements",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "<br>",
+          "rule": "Write empty elements without a slash: <br>, <img>.",
+          "check": {
+            "forbid": "<(?:br|hr|img|input|meta|link)\\b[^>]*/>"
+          }
+        },
+        {
+          "name": "<br />",
+          "rule": "Close empty elements with a slash: <br />, <img />."
+        }
+      ]
+    },
+    {
+      "key": "sections",
+      "label": "Comments per section",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "yes",
+          "rule": "Mark every large part of the page with a comment."
+        }
+      ]
+    },
+    {
+      "key": "indent",
+      "label": "Indentation",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "2 spaces",
+          "rule": "Indent with 2 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "4 spaces",
+          "rule": "Indent with 4 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "tabs",
+          "rule": "Indent with tabs.",
+          "check": {
+            "forbid": "^ {2,}(?![ *])"
+          }
+        }
+      ]
+    }
+  ]
+}

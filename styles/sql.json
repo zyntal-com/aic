@@ -1,0 +1,81 @@
+{
+  "title": "SQL",
+  "extensions": [
+    ".sql"
+  ],
+  "options": [
+    {
+      "key": "keywords",
+      "label": "Keywords",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "UPPERCASE",
+          "rule": "Write SQL keywords in uppercase.",
+          "check": {
+            "forbid": "^\\s*(?:select|insert into|update|delete from|create table|alter table|where|order by|group by)\\b"
+          }
+        },
+        {
+          "name": "lowercase",
+          "rule": "Write SQL keywords in lowercase.",
+          "check": {
+            "forbid": "^\\s*(?:SELECT|INSERT INTO|UPDATE|DELETE FROM|CREATE TABLE|ALTER TABLE|WHERE|ORDER BY|GROUP BY)\\b"
+          }
+        }
+      ]
+    },
+    {
+      "key": "names",
+      "label": "Names",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "snake_case",
+          "rule": "Name tables and columns in snake_case."
+        },
+        {
+          "name": "PascalCase",
+          "rule": "Name tables and columns in PascalCase."
+        }
+      ]
+    },
+    {
+      "key": "tables",
+      "label": "Names of tables",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "plural",
+          "rule": "Name tables in the plural: orders."
+        },
+        {
+          "name": "singular",
+          "rule": "Name tables in the singular: order."
+        }
+      ]
+    },
+    {
+      "key": "star",
+      "label": "SELECT *",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "never",
+          "rule": "Never use SELECT *.",
+          "check": {
+            "forbid": "(?i)\\bselect\\s+(?:\\w+\\.)?\\*"
+          }
+        }
+      ]
+    }
+  ]
+}

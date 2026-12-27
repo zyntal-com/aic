@@ -1,0 +1,205 @@
+{
+  "title": "JavaScript and TypeScript",
+  "extensions": [
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".jsx",
+    ".ts",
+    ".tsx"
+  ],
+  "options": [
+    {
+      "key": "semicolons",
+      "label": "Semicolons",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "always",
+          "rule": "End statements with a semicolon.",
+          "check": {
+            "forbid": "^\\s*(?:(?:const|let|return)\\s[^/{(\\[]*[\\w)\\]'\\\"`])\\s*$"
+          }
+        },
+        {
+          "name": "never",
+          "rule": "Leave out semicolons.",
+          "check": {
+            "forbid": "[^\\s;(];\\s*$"
+          }
+        }
+      ]
+    },
+    {
+      "key": "quotes",
+      "label": "Quotes",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "single",
+          "rule": "Use single quotes for text."
+        },
+        {
+          "name": "double",
+          "rule": "Use double quotes for text."
+        }
+      ]
+    },
+    {
+      "key": "documentation",
+      "label": "JSDoc",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "exported",
+          "rule": "Put a JSDoc block above every exported function and class, with @param and @returns.",
+          "check": {
+            "lines": "^\\s*export\\s+(?:default\\s+)?(?:async\\s+)?(?:function|class)\\b",
+            "before": "\\*/\\s*$",
+            "what": "a JSDoc block (/** ... */)"
+          }
+        },
+        {
+          "name": "every function",
+          "rule": "Put a JSDoc block above every function and class, with @param and @returns.",
+          "check": {
+            "lines": "^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?(?:function\\s+\\w|class\\s+\\w)",
+            "before": "\\*/\\s*$",
+            "what": "a JSDoc block (/** ... */)"
+          }
+        }
+      ]
+    },
+    {
+      "key": "functions",
+      "label": "Functions",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "arrow functions",
+          "rule": "Write functions as const name = () => {}, except where this or hoisting is needed."
+        },
+        {
+          "name": "function",
+          "rule": "Write named functions with function, and use arrow functions only as arguments."
+        }
+      ]
+    },
+    {
+      "key": "braces",
+      "label": "Braces",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "always",
+          "rule": "Always put braces around the body of if, else, for and while.",
+          "check": {
+            "forbid": "^\\s*(?:if|for|while)\\s*\\(.*\\)\\s*[^\\s{(/&|?].*$"
+          }
+        }
+      ]
+    },
+    {
+      "key": "var",
+      "label": "Variables",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "const and let",
+          "rule": "Use const, and let only for what changes. Never var.",
+          "check": {
+            "forbid": "^\\s*var\\s"
+          }
+        }
+      ]
+    },
+    {
+      "key": "any",
+      "label": "any in TypeScript",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "never",
+          "rule": "Never use the type any. Use unknown and narrow it.",
+          "check": {
+            "forbid": ":\\s*any\\b|\\bas\\s+any\\b|<any>"
+          }
+        }
+      ]
+    },
+    {
+      "key": "indent",
+      "label": "Indentation",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "2 spaces",
+          "rule": "Indent with 2 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "4 spaces",
+          "rule": "Indent with 4 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "tabs",
+          "rule": "Indent with tabs.",
+          "check": {
+            "forbid": "^ {2,}(?![ *])"
+          }
+        }
+      ]
+    },
+    {
+      "key": "lineLength",
+      "label": "Longest line",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "80",
+          "rule": "Keep lines at most 80 characters long.",
+          "check": {
+            "maxLine": 80
+          }
+        },
+        {
+          "name": "100",
+          "rule": "Keep lines at most 100 characters long.",
+          "check": {
+            "maxLine": 100
+          }
+        },
+        {
+          "name": "120",
+          "rule": "Keep lines at most 120 characters long.",
+          "check": {
+            "maxLine": 120
+          }
+        }
+      ]
+    }
+  ]
+}

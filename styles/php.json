@@ -1,0 +1,195 @@
+{
+  "title": "PHP",
+  "extensions": [
+    ".php",
+    ".phtml"
+  ],
+  "options": [
+    {
+      "key": "documentation",
+      "label": "PHPDoc",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "public",
+          "rule": "Put a PHPDoc block above every class and every public function, with @param, @return and @throws.",
+          "check": {
+            "lines": "^\\s*(?:(?:final|abstract|readonly)\\s+)*(?:class|interface|trait|enum)\\s+\\w+|^\\s*(?:(?:final|abstract|static)\\s+)*(?:public\\s+)(?:static\\s+)?function\\s+\\w+|^function\\s+\\w+",
+            "before": "\\*/\\s*$",
+            "what": "a PHPDoc block (/** ... */)"
+          }
+        },
+        {
+          "name": "only what types cannot say",
+          "rule": "Write PHPDoc only for what the types cannot say, such as array<int, User>."
+        }
+      ]
+    },
+    {
+      "key": "strict",
+      "label": "strict_types",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "always",
+          "rule": "Start every PHP file with declare(strict_types=1);",
+          "check": {
+            "file": "declare\\s*\\(\\s*strict_types\\s*=\\s*1\\s*\\)",
+            "what": "declare(strict_types=1); at the top"
+          }
+        }
+      ]
+    },
+    {
+      "key": "quotes",
+      "label": "Quotes",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "single",
+          "rule": "Use single quotes, unless something is filled in."
+        },
+        {
+          "name": "double",
+          "rule": "Use double quotes."
+        }
+      ]
+    },
+    {
+      "key": "braces",
+      "label": "Braces of functions and classes",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "new line",
+          "rule": "Put the opening brace of classes and functions on a new line (PSR-12).",
+          "check": {
+            "forbid": "^\\s*(?:(?:final|abstract|public|private|protected|static|readonly)\\s+)*(?:function\\s+\\w+\\s*\\(.*\\)|class\\s+\\w+)[^{;]*\\{\\s*$"
+          }
+        },
+        {
+          "name": "same line",
+          "rule": "Put the opening brace of classes and functions on the same line."
+        }
+      ]
+    },
+    {
+      "key": "names",
+      "label": "Names of variables and functions",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "camelCase",
+          "rule": "Use camelCase for variables, functions and methods."
+        },
+        {
+          "name": "snake_case",
+          "rule": "Use snake_case for variables and functions."
+        }
+      ]
+    },
+    {
+      "key": "arrays",
+      "label": "Arrays",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "short",
+          "rule": "Write arrays as [], never as array().",
+          "check": {
+            "forbid": "(?<![\\w>$])array\\s*\\("
+          }
+        }
+      ]
+    },
+    {
+      "key": "templates",
+      "label": "Printing in HTML",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "<?= ?>",
+          "rule": "Print in templates with <?= ?>, and use if: endif; and foreach: endforeach;."
+        },
+        {
+          "name": "echo",
+          "rule": "Print with echo."
+        }
+      ]
+    },
+    {
+      "key": "indent",
+      "label": "Indentation",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "4 spaces",
+          "rule": "Indent with 4 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "2 spaces",
+          "rule": "Indent with 2 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "tabs",
+          "rule": "Indent with tabs.",
+          "check": {
+            "forbid": "^ {2,}(?![ *])"
+          }
+        }
+      ]
+    },
+    {
+      "key": "lineLength",
+      "label": "Longest line",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "100",
+          "rule": "Keep lines at most 100 characters long.",
+          "check": {
+            "maxLine": 100
+          }
+        },
+        {
+          "name": "120",
+          "rule": "Keep lines at most 120 characters long.",
+          "check": {
+            "maxLine": 120
+          }
+        },
+        {
+          "name": "140",
+          "rule": "Keep lines at most 140 characters long.",
+          "check": {
+            "maxLine": 140
+          }
+        }
+      ]
+    }
+  ]
+}

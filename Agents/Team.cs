@@ -1,0 +1,450 @@
+using System.Diagnostics;
+using System.Text;
+using System.Threading.Channels;
+using AiCoding.Engine;
+using AiCoding.Memory;
+using AiCoding.Ui;
+
+namespace AiCoding.Agents;
+
+enum State { Waiting, Running, Done, Failed, Stopped }
+
+/// <summary>A task that the coordinator gave to a worker.</summary>
+sealed class WorkItem(int id, string title, string instructions, Document role, int[] after, int thinkingBudget, FileSession files)
+{
+    public int Id { get; } = id;
+    public string Title { get; } = title;
+    public string Instructions { get; } = instructions;
+    public Document Role { get; } = role;
+    public int[] After { get; } = after;
+    public int ThinkingBudget { get; } = thinkingBudget;
+    public FileSession Files { get; } = files;
+    public Activity Activity { get; } = new();
+    public CancellationTokenSource Cancel { get; } = new();
+    public volatile State State = State.Waiting;
+    public string Report = "";
+    public bool Reported;
+    public bool Committed;
+    public Agent? Agent;
+    public Toolbox? Toolbox;
+    public Stopwatch Clock { get; } = new();
+    public bool IsOver => State is State.Done or State.Failed or State.Stopped;
+}
+
+/// <summary>
+/// The coordinator and its workers. The coordinator talks with the user, divides the work into tasks and reports back.
+/// Up to four workers carry them out at the same time, each with its own conversation.
+/// </summary>
+sealed class Team : IDisposable
+{
+    readonly ModelEngine _engine;
+    readonly Options _options;
+    readonly Workspace _workspace;
+    readonly Library _library;
+    readonly LongTermMemory _memory;
+    readonly StyleGuide _style;
+    readonly Git _git;
+    readonly Changelog _changelog;
+    readonly Permissions _permissions;
+    readonly Session _session;
+    readonly Screen _screen;
+    readonly List<McpConnection> _servers;
+    readonly NoteTaker _notes;
+    readonly Agent _coordinator;
+    readonly List<WorkItem> _tasks = [];
+    readonly Stack<Lane> _freeLanes = [];
+    readonly Channel<string> _inbox = Channel.CreateUnbounded<string>();
+    readonly CancellationTokenSource _closing = new();
+    readonly Task _loop;
+    readonly Lock _lock = new();
+    CancellationTokenSource? _answering;
+    int _pending, _tasksBefore;
+    bool _reminded;
+    string _lastGit = "";
+
+    public Activity Activity { get; } = new() { Doing = "" };
+    public Agent Coordinator => _coordinator;
+    public string? Plan { get; private set; }
+    public bool CoordinatorBusy { get; private set; }
+
+    public WorkItem[] Tasks { get { lock (_lock) return [.. _tasks]; } }
+
+    /// <summary>Nothing is running, waiting or being answered.</summary>
+    public bool IsIdle { get { lock (_lock) return Volatile.Read(ref _pending) == 0 && !CoordinatorBusy && _tasks.All(t => t.IsOver && t.Reported); } }
+
+    public static int LanesFor(Options options) => options.ParallelTasks + 2;
+
+    public Team(ModelEngine engine, Options options, Workspace workspace, Library library, LongTermMemory memory, StyleGuide style, Git git, Permissions permissions, Session session, Screen screen, List<McpConnection> servers)
+    {
+        (_engine, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers) = (engine, options, workspace, library, memory, style, git, permissions, session, screen, servers);
+        _changelog = new Changelog(workspace, options);
+        for (var i = options.ParallelTasks; i >= 1; i--) _freeLanes.Push(engine[i]);
+        _notes = new NoteTaker(engine, engine[options.ParallelTasks + 1], memory);
+        var looking = new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, screen, "The coordinator", text => screen.Print("", text, Color.Dim, 1));
+        _coordinator = new Agent(engine, engine[0], CoordinatorInstructions(session.Recall()), [.. looking.Reading(), .. CoordinatorTools()], Activity)
+        {
+            Thinking = options.ThinkingBudget("coordinator", null) > 0, ThinkingBudget = options.ThinkingBudget("coordinator", null), MaxSteps = 40, Compression = options.Compression, CompressAt = (int)(engine.ContextSize / 100.0 * options.CompressAt),
+            // Some models repeat the information that the app puts in front of a message.
+            OnText = text => { if (WithoutMarks(text) is var clean && (clean.Trim() != "" || text.Trim() == "")) screen.Print("", clean, Color.Text); },
+            BeforeFinish = answer =>
+            {
+                // Some models only announce the work, or ask whether they may begin.
+                if (_permissions.Mode == Mode.Plan || _reminded || Tasks.Length > _tasksBefore || !OnlyAnnounces(answer)) return null;
+                _reminded = true;
+                return $"{_permissions.Mode} mode is on, not plan mode: the user already said what they want and expects the work itself, not a plan or a question whether to begin. Call start_task now for every part.";
+            },
+            OnNotice = text => screen.Print("", text, Color.Dim),
+        };
+        _loop = Task.Run(Listen);
+    }
+
+    string CoordinatorInstructions(string earlier)
+    {
+        var roles = string.Concat(_library.All("roles").Select(r => $"- {r.Name}: {r.Get("description")}\n"));
+        return $"""
+            You are the coordinator of a small team of programmers, in a console app on the user's Windows PC. You talk with the user, decide what has to be done, and give the work to your workers. Up to {_options.ParallelTasks} of them work at the same time.
+
+            # How you work
+            - Questions about the project: look with list_files, search and read_file, and answer yourself. Questions about programming in general: just answer.
+            - Anything that changes files or runs something: use start_task. You cannot change files yourself, so never say that you did.
+            - Look at the project first when that helps you to write good instructions. Do not read more than you need.
+            - A worker knows nothing about this conversation. Put everything it needs in the instructions: the goal, the files, the names and interfaces to use, what the user asked for in their own words, and how to know that it works.
+            - One coherent change is one task. A new class together with the code that uses it is one task. Only split work into several tasks when the parts are independent and touch different files. When parts depend on each other, either make it one task, or use "after" and state the exact names they share.
+            - For big work: a task of the reviewer role after the others is worthwhile. For small work it is not.
+            - After you have started the tasks, tell the user in one sentence what happens now, and stop. You get a message when they are finished. Do not wait or check.
+            - When reports come in: tell the user briefly what was done and what they need to know, including what failed or was not tested. Only claim what a report says or what you looked up in the files. Do not start more work that nobody asked for, except to repair something that failed.
+            - {(_options.Questions != "auto" && _screen.Interactive ? "If a request can be understood in very different ways, or an important decision is open (which database, which design, replace or keep), use ask_user before you start tasks: one question with 2 to 5 choices, the one you advise first. Do not ask about small things; choose and say what you chose." : "Nobody can answer questions now. Choose what is most sensible, and say what you chose.")}
+            - Git: messages say how the repository stands when that changed. Look at the log or the diff when that explains something. Never commit or push; the user has /commit for that. Mention it when files that were already changed by the user are changed again.
+            - When the user states a lasting wish about how they want to work, use remember.
+            - Every message starts with lines between square brackets, such as the mode. They come from the app and not from the user: use them, but never repeat them. In build and auto mode, start the work directly. Only in plan mode nothing may be changed: study the project, ask what you need to know, and then use save_plan with a concrete plan: the steps, the files, the decisions and how it will be tested.
+            - Answer in the language of the user, short and to the point. The console shows plain text, so avoid tables.
+
+            # Roles for workers
+            {roles}
+            {_memory.Describe()}
+            {_library.ProjectRules()}
+            # The project: {_workspace.Root}
+            {_workspace.Overview()}
+            {(earlier == "" ? "" : $"\n# The conversation so far, from before a restart. All tasks in it are over\n{earlier}")}
+            """;
+    }
+
+    List<Tool> CoordinatorTools() =>
+    [
+        new("start_task", "Gives a task to a worker. Returns at once; the report comes later.",
+        [
+            new("title", "A few words for the status line"),
+            new("instructions", "Everything the worker has to know"),
+            new("role", $"One of: {string.Join(", ", _library.All("roles").Select(r => r.Name))}. The default is coder", Required: false),
+            new("thinking", "How much thought it needs: minimum for a small and clear change, medium for ordinary work, max for tricky logic, a mistake with an unknown cause, or design. The default is medium", Required: false),
+            new("after", "Numbers of tasks that must be finished first, such as 1,2", Required: false),
+        ], (a, _) => Task.FromResult(StartTask(a["title"].Trim(), a["instructions"], a.Optional("role"), a.Optional("after"), a.Optional("thinking")))),
+        new("tell_task", "Tells a running worker something, such as a change of plan.", [new("task", "The number of the task", "integer"), new("message", "What to tell")],
+            (a, _) => Task.FromResult(Tell(a.Number("task", 0), a["message"]) ? "Told." : "Error: that task is not running.")),
+        new("stop_task", "Stops a task.", [new("task", "The number of the task", "integer")], (a, _) => Task.FromResult(Stop(a.Number("task", 0)) ? "Stopped." : "Error: that task is not running.")),
+        new("remember", "Remembers a lasting wish of the user, for all future work.", [new("text", "One short, clear instruction"), new("only_this_project", "true if it is only about this project", "boolean", false)], (a, _) =>
+        {
+            if (!_memory.Add(a["text"], a.Flag("only_this_project"))) return Task.FromResult("That was already known.");
+            _screen.Print("", $"remembered: {a["text"].Trim()}", Color.Memory);
+            return Task.FromResult("Remembered.");
+        }),
+        new("save_plan", "Shows a plan to the user for approval, in plan mode.", [new("title", "A few words"), new("plan", "The complete plan in Markdown")], (a, _) =>
+        {
+            if (_permissions.Mode != Mode.Plan) throw new ToolException("Plan mode is off, so the user expects the work itself and no plan. Use start_task now.");
+            Plan = $"# {a["title"].Trim()}\n\n{a["plan"].Trim()}";
+            var name = string.Concat(a["title"].Trim().ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '-')).Trim('-');
+            var file = Path.Combine("plans", $"{DateTime.Now:yyyy-MM-dd HH.mm} {(name.Length > 50 ? name[..50] : name)}.md");
+            _workspace.WriteData(file, Plan + "\n");
+            _session.Log("Plan", Plan);
+            _screen.PrintBox("plan", Plan, Color.Plan);
+            _screen.Print("", $"Saved as .aicoding/{file.Replace('\\', '/')}. Type /go to carry it out, or say what should be different.", Color.Dim);
+            return Task.FromResult("The user sees the plan now, and decides. Stop here with one short sentence; do not repeat the plan.");
+        }),
+    ];
+
+    /// <summary>Puts the files of a task back as they were, or forward again, together with what it wrote in the changelog.</summary>
+    public (List<string> Restored, List<string> Skipped) Swap(WorkItem task, bool undo)
+    {
+        var result = task.Files.Swap(undo);
+        if (result.Restored.Count == 0 || task.Toolbox?.Entries is not { Count: > 0 } entries) return result;
+        if (undo) _changelog.Remove(entries); else foreach (var entry in entries) _changelog.Add(entry.Kind, entry.Text);
+        result.Restored.Add(_changelog.FileName);
+        return result;
+    }
+
+    /// <summary>Files that were already changed before the work began, so that a commit can say so.</summary>
+    public HashSet<string> ChangedBefore { get; private set; } = [];
+
+    /// <summary>The files that were changed since the last commit through here, by tasks that succeeded.</summary>
+    public string[] ToCommit() { lock (_lock) return [.. _tasks.Where(t => t.IsOver && !t.Committed).SelectMany(t => t.Toolbox?.Entries.Count > 0 ? t.Files.Changed.Append(_changelog.FileName) : t.Files.Changed).Distinct(StringComparer.OrdinalIgnoreCase)]; }
+
+    public void Committed() { lock (_lock) foreach (var task in _tasks.Where(t => t.IsOver)) task.Committed = true; }
+
+    /// <summary>Writes a commit message for a change.</summary>
+    public Task<string> CommitMessage(string diff, string recent) => _notes.Write($"""
+        Write the message for a git commit. The first line says what the change does, in the imperative, at most 70 characters. Only if it needs explaining: an empty line and then one to three lines about why. No quotes, no Markdown, nothing else.
+        Follow the form and the language of the earlier messages:
+        {(recent == "" ? "(there are none)" : recent)}
+        """, $"What was asked: {string.Join("; ", Tasks.Where(t => t.IsOver && !t.Committed).Select(t => t.Title))}\n\nThe change:\n{Shell.Shorten(diff, 24000)}", _closing.Token);
+
+    string StartTask(string title, string instructions, string? roleName, string? after, string? thinking)
+    {
+        var role = _library.Find("roles", roleName?.Trim() ?? "coder") ?? throw new ToolException($"There is no role \"{roleName}\".");
+        if (_permissions.Mode == Mode.Plan && role.Get("tools") != "read") throw new ToolException("Plan mode is on. Only roles that read are possible, such as explorer. Make a plan with save_plan instead.");
+        WorkItem task;
+        var changed = _git.IsRepository && Tasks.All(t => t.IsOver) && ToCommit().Length == 0 ? _git.Uncommitted().Result : null;
+        lock (_lock)
+        {
+            if (changed != null) ChangedBefore = changed;
+            var first = System.Text.RegularExpressions.Regex.Matches(after ?? "", @"\d+").Select(m => int.Parse(m.Value)).Where(n => n > 0).Distinct().ToArray();
+            if (first.FirstOrDefault(n => _tasks.All(t => t.Id != n)) is var unknown and not 0) throw new ToolException($"There is no task {unknown} to wait for. Start that one first.");
+            task = new(_tasks.Count + 1, title, instructions, role, first, _options.ThinkingBudget(role.Name, thinking), new FileSession(_workspace));
+            _tasks.Add(task);
+        }
+        _screen.Print("", $"task {task.Id} for the {role.Name}: {title}{(task.After.Length > 0 ? $" (after {string.Join(", ", task.After)})" : "")}{(_options.ThinkingOf(role.Name) == "auto" && thinking != null ? $" (thinking: {thinking.Trim()})" : "")}", Color.Task(task.Id));
+        _session.Log($"Task {task.Id} ({role.Name})", title);
+        Schedule();
+        return $"Task {task.Id} is {(task.State == State.Running ? "running" : "waiting for its turn")}.";
+    }
+
+    /// <summary>Starts every task that can start now.</summary>
+    void Schedule()
+    {
+        lock (_lock)
+        {
+            foreach (var task in _tasks.Where(t => t.State == State.Waiting))
+            {
+                var before = _tasks.Where(t => task.After.Contains(t.Id)).ToArray();
+                if (before.FirstOrDefault(t => t.State is State.Failed or State.Stopped) is { } broken)
+                {
+                    (task.Report, task.State) = ($"Not started, because task {broken.Id} did not succeed.", State.Failed);
+                    _screen.Print($"{task.Id}", task.Report, Color.Error);
+                    continue;
+                }
+                if (before.Any(t => !t.IsOver) || !_freeLanes.TryPop(out var lane)) continue;
+                task.State = State.Running;
+                _ = Task.Run(() => Work(task, lane, before));
+            }
+            if (_tasks.All(t => t.IsOver) && _tasks.Any(t => !t.Reported)) Post("");
+        }
+    }
+
+    async Task Work(WorkItem task, Lane lane, WorkItem[] before)
+    {
+        task.Clock.Start();
+        void Report(string text)
+        {
+            if (text.StartsWith("plan:\n")) _screen.PrintBox($"{task.Id} · plan", text[6..], Color.Task(task.Id), level: 1);
+            else _screen.Print($"{task.Id}", text, Color.Task(task.Id), 1);
+        }
+        void Detail(string text)
+        {
+            var lines = Shell.Shorten(text, 4000).Split('\n');
+            foreach (var line in lines.Take(40)) _screen.Print($"{task.Id}", line, line.StartsWith("+ ") ? Color.Good : line.StartsWith("- ") ? Color.Error : Color.Dim, 2);
+            if (lines.Length > 40) _screen.Print($"{task.Id}", $"… {lines.Length - 40} more lines, Tab shows them all", Color.Dim, 2);
+        }
+        try
+        {
+            var canWrite = task.Role.Get("tools") != "read";
+            var box = task.Toolbox = new Toolbox(task.Files, _permissions, _options, _library, _memory, _style, _git, _changelog, _screen, $"Task {task.Id}", Report, Detail);
+            var practices = _library.PracticesIn(task.Instructions + " " + task.Title);
+            box.AlreadyKnows(practices);
+            var assignment = task.Instructions + string.Concat(before.Select(b => $"\n\nReport of task {b.Id} ({b.Title}), which came before yours:\n{b.Report}\nChanged files: {string.Join(", ", b.Files.Changed)}"));
+            // Said once more at the end, where the model pays the most attention.
+            var wishes = _memory.Describe() + string.Concat(practices.Select(p => _style.Rules(p.Name)));
+            if (wishes != "") assignment += $"\n\n{wishes}";
+            var checkedItself = false;
+            string? WhatIsLeft(Toolbox box)
+            {
+                box.CleanUp();
+                // Small models like to call it done too early.
+                if (box.OpenSteps != "") return $"Your plan still has open steps:\n{box.OpenSteps}\nDo them now, or update the plan if they are done or no longer needed.";
+                if (_options.SelfCheck && !checkedItself && task.Files.Changed.Any())
+                {
+                    checkedItself = true;
+                    return $"""
+                        Before you finish, check your own work like a strict colleague. This was the assignment:
+
+                        {assignment}
+
+                        These are the files as they are now:
+                        {box.Results()}
+                        Go through the assignment and every wish of the user one by one, and compare them with what the files really say. Follow the code with a few ordinary and a few unusual inputs, and see whether the result is right.
+                        Repair everything that is wrong with edit_file and test again. When all is well, give your final report.
+                        """;
+                }
+                if (box.Unwanted() is { Length: > 0 } unwanted) return unwanted;
+                if (box.NeedsChangelog && !box.Unchecked.Any(NeedsTest)) return "The user wants every change in the changelog. Use add_to_changelog now, once for every change that a user of the project notices. Then give your final report.";
+                return box.Unchecked.Any(NeedsTest) ? $"You changed {string.Join(", ", box.Unchecked)} and have not run anything since. Build, test or try it now, and repair what is wrong. If that is really impossible here, say why and finish." : null;
+            }
+            List<Tool> tools = [.. box.Reading(), .. canWrite ? [.. box.Working(), .. McpTools(task)] : (Tool[])[]];
+            task.Agent = new Agent(_engine, lane, WorkerInstructions(task, practices), tools, task.Activity)
+            {
+                Thinking = task.ThinkingBudget > 0, ThinkingBudget = task.ThinkingBudget, MaxSteps = _options.MaxSteps, Assignment = assignment,
+                Compression = _options.Compression, CompressAt = (int)(_engine.ContextSize / 100.0 * _options.CompressAt),
+                Temperature = float.TryParse(task.Role.Get("temperature"), System.Globalization.CultureInfo.InvariantCulture, out var temperature) ? temperature : null,
+                OnNotice = Report,
+                BeforeFinish = _ => WhatIsLeft(box),
+            };
+            task.Report = await task.Agent.Run(assignment, task.Cancel.Token);
+            task.State = State.Done;
+        }
+        catch (OperationCanceledException) { (task.Report, task.State) = ("Stopped by the user before it was finished.", State.Stopped); }
+        catch (Exception e) { (task.Report, task.State) = ($"Failed: {e.Message}", State.Failed); }
+        task.Clock.Stop();
+        try { task.Toolbox?.CleanUp(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Report($"Could not remove a temporary file: {e.Message}"); }
+        if (task.Agent != null) _session.SaveLog(task.Id, task.Agent.Log);
+        await _engine.Clear(lane);   // gives its context to the others
+        var changed = task.Files.Changed.ToList();
+        _screen.PrintBox($"{task.Id} · {task.State.ToString().ToLowerInvariant()} in {task.Clock.Elapsed:m\\:ss}", $"{task.Title}{(changed.Count > 0 ? $"\nchanged: {string.Join(", ", changed)}" : "")}", task.State == State.Done ? Color.Good : Color.Error);
+        lock (_lock) _freeLanes.Push(lane);
+        if (!_closing.IsCancellationRequested) Schedule();
+    }
+
+    // Style sheets and texts cannot be run, and neither can code without its program.
+    static bool NeedsTest(string file) => !(file.EndsWith(".php", StringComparison.OrdinalIgnoreCase) && Shell.Find("php") == null) && Path.GetExtension(file).ToLowerInvariant() is not (".md" or ".txt" or ".css" or ".scss" or ".html" or ".json" or ".xml" or ".svg" or ".yml" or ".yaml" or ".gitignore" or ".editorconfig" or "");
+
+    string WorkerInstructions(WorkItem task, List<Document> practices) => $"""
+        {task.Role.Text}
+
+        # Your surroundings
+        - Windows 11. Commands run in {(Shell.Program.EndsWith("pwsh.exe", StringComparison.OrdinalIgnoreCase) ? "PowerShell 7" : "Windows PowerShell 5.1, which has no && and no ternary operator")}, in the project folder {_workspace.Root}. All paths are relative to it.
+        - Installed: {string.Join(", ", Known.Where(p => Shell.Find(p) != null))}. Not installed: {string.Join(", ", Known.Where(p => Shell.Find(p) == null))}. Do not install anything yourself.
+        - Others may be working in the same project at the same time. Only change the files that belong to your task. If a build fails because of a file that is not yours, wait a moment and try again; do not repair it.
+        - {(_git.IsRepository ? "This is a git repository. Use look_in_git to see why code is the way it is, or what changed. Do not commit, switch branches or throw changes away; the user does that." : "This project has no git repository.")}
+        - Today is {DateTime.Now:d MMMM yyyy}.
+
+        {_memory.Describe()}
+        {_library.ProjectRules()}
+        {_library.SkillList()}
+        # Best practices
+        The wishes of the user go first, then the style of the project, then these.
+
+        {string.Join("\n\n", practices.Select(p => p.Text + _style.Rules(p.Name)))}
+
+        # The project
+        {_workspace.Overview()}
+        """;
+
+    static readonly string[] Known = ["dotnet", "php", "composer", "node", "npm", "python", "git"];
+
+    IEnumerable<Tool> McpTools(WorkItem task) => _servers.SelectMany(server => server.Tools.Select(tool => new Tool(tool, async (a, cancel) =>
+    {
+        await _permissions.Demand($"Task {task.Id}", "mcp", $"{tool.Name} {Shell.Shorten(string.Join(", ", a.All.Select(p => $"{p.Key}: {p.Value}")), 300)}", cancel);
+        _screen.Print($"{task.Id}", tool.Name, Color.Task(task.Id));
+        return await server.Call(tool, a.All, cancel);
+    })));
+
+    static string WithoutMarks(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"^\s*\[(mode|git|busy|(plan|build|auto) mode)\b[^\]\n]*\] ?", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);
+
+    /// <summary>True for an answer that promises work or asks for a go-ahead, instead of doing it.</summary>
+    public static bool OnlyAnnounces(string answer) => System.Text.RegularExpressions.Regex.IsMatch(answer,
+        @"\bplan mode\b|^#+ *(the |my )?plan\b|\b(please )?confirm\b|\b(shall|should|may|can) i (start|begin|proceed|go ahead|continue)\b|\bi('ll| will) (now )?(start|begin|run|create|launch|give)\b|\blet me (start|create)\b|\bdo you want me to\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);
+
+    /// <summary>Something the user says to the coordinator.</summary>
+    public void Say(string text)
+    {
+        _session.Log("User", text);
+        if (_options.LearnPreferences) _ = Learn(text);
+        Post(text);
+    }
+
+    async Task Learn(string text)
+    {
+        try { foreach (var learned in await _notes.Listen(text, _closing.Token)) _screen.Print("", $"learned: {learned}  (/memory to change)", Color.Memory); }
+        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException) { /* the next message is another chance */ }
+    }
+
+    void Post(string text)
+    {
+        Interlocked.Increment(ref _pending);
+        if (!_inbox.Writer.TryWrite(text)) Interlocked.Decrement(ref _pending);
+    }
+
+    async Task Listen()
+    {
+        try
+        {
+            await foreach (var first in _inbox.Reader.ReadAllAsync(_closing.Token))
+            {
+                var messages = new List<string> { first };
+                var count = 1;
+                while (_inbox.Reader.TryRead(out var more)) { messages.Add(more); count++; }
+                CoordinatorBusy = true;
+                Interlocked.Add(ref _pending, -count);
+                try { await Answer(string.Join("\n\n", messages.Where(m => m != ""))); }
+                finally { CoordinatorBusy = false; Activity.Doing = ""; }
+            }
+        }
+        catch (OperationCanceledException) { /* closing */ }
+    }
+
+    async Task Answer(string said)
+    {
+        WorkItem[] news, busy;
+        lock (_lock)
+        {
+            news = [.. _tasks.Where(t => t.IsOver && !t.Reported)];
+            busy = [.. _tasks.Where(t => !t.IsOver)];
+            foreach (var task in news) task.Reported = true;
+        }
+        if (said == "" && news.Length == 0) return;
+        var message = new StringBuilder($"[Mode: {_permissions.Mode switch { Mode.Plan => "plan, so only study and plan", var m => $"{m.ToString().ToLowerInvariant()}, so start the work at once" }}]");
+        if (await _git.Summary() is var git && git != _lastGit) message.Append(' ').Append(_lastGit = git);
+        if (busy.Length > 0) message.Append($" [Busy: {string.Join("; ", busy.Select(t => $"task {t.Id}, {t.Title}"))}]");
+        foreach (var task in news)
+        {
+            message.Append($"\n\nReport of task {task.Id} ({task.Title}): {task.State}\n{Shell.Shorten(task.Report, 6000)}\nChanged files: {(task.Files.Changed.Any() ? string.Join(", ", task.Files.Changed) : "none")}");
+            _session.Log($"Report of task {task.Id}: {task.State}", Shell.Shorten(task.Report, 6000));
+        }
+        // The coordinator read the rules when it started, so new ones have to be told.
+        if (_library.RulesFile() is { } rules && news.Any(t => t.Files.Changed.Contains(rules, StringComparer.OrdinalIgnoreCase))) message.Append($"\n\n{rules} was changed. From now on this counts:\n{_library.ProjectRules()}");
+        message.Append(said != "" ? $"\n\nThe user says:\n{said}" : "\n\nTell the user the outcome.");
+        using var answering = _answering = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        // After a report there is nothing to start, so only a message from the user counts.
+        (_tasksBefore, _reminded) = (Tasks.Length, said == "");
+        try
+        {
+            var answer = await _coordinator.Run(message.ToString(), answering.Token);
+            if (WithoutMarks(answer) is { Length: > 0 } clean) _session.Log("Assistant", clean);
+        }
+        catch (OperationCanceledException) { _screen.Print("", "(interrupted)", Color.Dim); }
+        catch (Exception e) { _screen.Print("", $"The coordinator got stuck: {e.Message}", Color.Error); }
+        finally { _answering = null; }
+    }
+
+    /// <summary>Interrupts the coordinator. Workers go on.</summary>
+    public bool Interrupt()
+    {
+        if (_answering is not { } answering) return false;
+        try { answering.Cancel(); return true; } catch (ObjectDisposedException) { return false; }
+    }
+
+    public bool Tell(int id, string message)
+    {
+        if (Tasks.FirstOrDefault(t => t.Id == id) is not { State: State.Running, Agent: { } agent }) return false;
+        agent.Tell(message);
+        return true;
+    }
+
+    public bool Stop(int id)
+    {
+        if (Tasks.FirstOrDefault(t => t.Id == id) is not { IsOver: false } task) return false;
+        lock (_lock) if (task.State == State.Waiting) (task.Report, task.State) = ("Stopped by the user before it started.", State.Stopped);
+        task.Cancel.Cancel();
+        Schedule();
+        return true;
+    }
+
+    public async Task Compact() => await _coordinator.Shrink(_closing.Token);
+
+    public void Dispose()
+    {
+        _closing.Cancel();
+        foreach (var task in Tasks.Where(t => !t.IsOver)) task.Cancel.Cancel();
+        _inbox.Writer.TryComplete();
+        try { _loop.Wait(3000); } catch (AggregateException) { }
+        // Give the workers a moment to stop their commands properly.
+        SpinWait.SpinUntil(() => Tasks.All(t => t.IsOver || t.State == State.Waiting), 3000);
+    }
+}

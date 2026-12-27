@@ -1,0 +1,352 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using LLama;
+using LLama.Common;
+using LLama.Native;
+using LLama.Sampling;
+
+namespace AiCoding.Engine;
+
+enum StopReason { Finished, Stopped, TooLong, ContextFull }
+
+record Generation(string Text, StopReason Reason, int Tokens, double Seconds);
+
+record Sampling(float Temperature, int TopK, float TopP, float MinP);
+
+/// <summary>One conversation in the model's memory. Lanes run side by side and share the context window.</summary>
+sealed class Lane(int id)
+{
+    public int Id { get; } = id;
+
+    /// <summary>Everything in this conversation, including what the graphics card has not read yet.</summary>
+    internal readonly List<LLamaToken> Tokens = [];
+    internal int Read;
+    internal Work? Work;
+
+    public int Length => Tokens.Count;
+
+    /// <summary>Tokens per second over the last reply.</summary>
+    public double Speed { get; internal set; }
+
+    /// <summary>How much is waiting to be read, for the status line.</summary>
+    public int Unread => Math.Max(0, Tokens.Count - Read);
+}
+
+sealed class Work
+{
+    public required ISamplingPipeline Sampler;
+    public required StreamingTokenDecoder Decoder;
+    public required int MaxTokens;
+    public required bool MayUseReserve;
+    public required Func<string, bool>? OnText;
+    public required CancellationToken Cancel;
+    public readonly StringBuilder Text = new();
+    public readonly TaskCompletionSource<Generation> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public int Written;
+    public long Started;
+}
+
+/// <summary>
+/// The language model, running in-process on the graphics card through llama.cpp and Vulkan.
+/// One thread owns the model and advances all active lanes together in shared batches,
+/// which is much faster than letting them take turns.
+/// </summary>
+sealed class ModelEngine : IDisposable
+{
+    const int BatchSize = 2048;
+    const int PoliteBatch = 512;    // reading in smaller bites while others are writing keeps everybody moving
+    const int Reserve = 8192;       // kept free, so a full lane can still write its summary
+
+    // Kept in fields so the garbage collector cannot free callbacks that native code still uses.
+    static NativeLogConfig.LLamaLogCallback? _log;
+    static readonly Lock LogLock = new();
+    static readonly List<string> LoadLog = [];
+
+    readonly LLamaWeights _model;
+    readonly LLamaContext _context;
+    readonly Lane[] _lanes;
+    readonly Queue<Action> _chores = [];
+    readonly object _gate = new();
+    readonly Thread _thread;
+    bool _closing;
+
+    public ModelFile File { get; }
+    public ChatFormat Format { get; }
+    public int ContextSize { get; }
+    public int TrainedContext { get; }
+    public string Device { get; } = "the CPU (no usable graphics card was found, see logs\\engine.log)";
+    public double VramGb { get; }
+    public double FreeVramGb { get; }
+    public Sampling Advised { get; }
+
+    /// <summary>How many tokens are in use by all lanes together.</summary>
+    public int Used => _lanes.Sum(l => l.Length);
+
+    public ModelEngine(ModelFile file, Options options, int lanes)
+    {
+        StartNative();
+        lock (LogLock) LoadLog.Clear();
+        File = file;
+
+        var cacheType = options.ContextPrecision == "f16" ? GGMLType.GGML_TYPE_F16 : GGMLType.GGML_TYPE_Q8_0;
+        var settings = new ModelParams(file.Path)
+        {
+            ContextSize = (uint)options.ContextSize, GpuLayerCount = 999, BatchSize = BatchSize, UBatchSize = (uint)Math.Clamp(options.ReadStep, 128, BatchSize),
+            SeqMax = (uint)lanes,
+            KVUnified = true,       // one pool for all lanes, instead of a fixed slice for each
+            FlashAttention = true,  // needed to store the context in 8 bits
+            TypeK = cacheType, TypeV = cacheType,
+            SwaFull = false,        // Gemma: nothing is ever rewound here, so the full history of its short-sighted layers is a waste
+        };
+        _model = LLamaWeights.LoadFromFile(settings);
+        TrainedContext = _model.ContextSize;
+        settings.ContextSize = (uint)Math.Min(options.ContextSize, TrainedContext);
+        try { _context = _model.CreateContext(settings); }
+        catch { _model.Dispose(); throw; }
+        ContextSize = (int)_context.ContextSize;
+        _lanes = [.. Enumerable.Range(0, lanes).Select(i => new Lane(i))];
+        Format = ChatFormat.For(_model);
+        Advised = AdvisedSampling(options);
+
+        lock (LogLock)
+        {
+            var log = string.Concat(LoadLog);
+            if (Regex.Match(log, @"using device \w+ \((.+?)\).*? - (\d+) MiB free") is { Success: true } m) (Device, FreeVramGb) = (m.Groups[1].Value, int.Parse(m.Groups[2].Value) / 1024.0);
+            // What was really allocated, as llama.cpp reports it. The working buffer is sized more than once: the last one counts.
+            var buffers = Regex.Matches(log, @"Vulkan\d+ +(\w+) buffer size = +([\d.]+) MiB").Select(b => (Kind: b.Groups[1].Value, Size: double.Parse(b.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture))).ToArray();
+            VramGb = (buffers.Where(b => b.Kind != "compute").Sum(b => b.Size) + buffers.LastOrDefault(b => b.Kind == "compute").Size) / 1024;
+        }
+        _thread = new Thread(Loop) { IsBackground = true, Name = "model" };
+        _thread.Start();
+    }
+
+    public Lane this[int lane] => _lanes[lane];
+
+    static bool _started;
+
+    static unsafe void StartNative()
+    {
+        if (_started) return;
+        var dir = Path.Combine(Options.Home, "native", "vulkan", "bin");
+        if (!System.IO.File.Exists(Path.Combine(dir, "llama.dll"))) throw new FileNotFoundException($"The Vulkan engine is missing from {dir}. Run setup.ps1 first.");
+        Environment.SetEnvironmentVariable("PATH", dir + ";" + Environment.GetEnvironmentVariable("PATH"));
+
+        var logs = Directory.CreateDirectory(Path.Combine(Options.UserFolder, "logs")).FullName;
+        // Several copies of the app may run at once; each needs its own log.
+        TextWriter writer;
+        try { writer = new StreamWriter(new FileStream(Path.Combine(logs, "engine.log"), FileMode.Create, FileAccess.Write, FileShare.Read)) { AutoFlush = true }; }
+        catch (IOException) { writer = new StreamWriter(Path.Combine(logs, $"engine-{Environment.ProcessId}.log")) { AutoFlush = true }; }
+        _log = (_, line) =>
+        {
+            lock (LogLock)
+            {
+                writer.Write(line);
+                if (LoadLog.Count < 20000) LoadLog.Add(line);
+            }
+        };
+        NativeLibraryConfig.LLama.WithLibrary(Path.Combine(dir, "llama.dll")).WithLogCallback(_log);
+        NativeApi.llama_empty_call();
+
+        // The GPU backend is a plugin DLL that has to be registered explicitly.
+        var ggml = NativeLibrary.Load(Path.Combine(dir, "ggml.dll"));
+        var loadBackends = (delegate* unmanaged[Cdecl]<byte*, void>)NativeLibrary.GetExport(ggml, "ggml_backend_load_all_from_path");
+        fixed (byte* path = Encoding.UTF8.GetBytes(dir + "\0")) loadBackends(path);
+        _started = true;
+    }
+
+    Sampling AdvisedSampling(Options options)
+    {
+        float Read(string key, float fallback) =>
+            _model.Metadata.TryGetValue("general.sampling." + key, out var text) && float.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : fallback;
+        // The defaults are what Qwen advises for precise coding work.
+        return new(options.Temperature > 0 ? (float)options.Temperature : Read("temp", 0.6f), (int)Read("top_k", 20), Read("top_p", 0.95f), Read("min_p", 0));
+    }
+
+    /// <summary>Adds text to a lane. It is read when the next reply is generated.</summary>
+    public void Append(Lane lane, IEnumerable<Part> parts)
+    {
+        foreach (var part in parts)
+            // Only our own markup may contain control tokens. A file that happens to contain them must not end the conversation.
+            if (part.Text != "") lane.Tokens.AddRange(_model.Tokenize(part.Text, add_bos: lane.Tokens.Count == 0, special: part.Markup, Encoding.UTF8));
+    }
+
+    /// <summary>Adds what was in a lane before, exactly as it was.</summary>
+    public void Append(Lane lane, IEnumerable<LLamaToken> tokens) => lane.Tokens.AddRange(tokens);
+
+    /// <summary>What was added to a lane since it had this length.</summary>
+    public LLamaToken[] Since(Lane lane, int length) => [.. lane.Tokens.Skip(length)];
+
+    long _written;
+
+    /// <summary>All tokens written since the start, by everybody together.</summary>
+    public long Written => Interlocked.Read(ref _written);
+
+    public int Count(string text) => _model.Tokenize(text, false, false, Encoding.UTF8).Length;
+
+    /// <summary>Empties a lane and frees its share of the context.</summary>
+    public Task Clear(Lane lane)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_closing) return Task.CompletedTask;
+            _chores.Enqueue(() =>
+            {
+                if (lane.Work is { } work) Finish(lane, work, StopReason.Stopped);
+                _context.NativeHandle.MemorySequenceRemove((LLamaSeqId)lane.Id, -1, -1);
+                lane.Tokens.Clear();
+                lane.Read = 0;
+                done.SetResult();
+            });
+            Monitor.PulseAll(_gate);
+        }
+        return done.Task;
+    }
+
+    /// <summary>True when the shared context is running out and this lane is the one that should make room.</summary>
+    public bool ShouldShrink(Lane lane) => Used > (ContextSize - Reserve) * 0.92 && lane.Length > 8000 && lane.Length >= _lanes.Max(l => l.Length) * 0.7;
+
+    /// <summary>Writes the next reply in a lane.</summary>
+    /// <param name="onText">Receives every new piece. Returns false to stop.</param>
+    /// <param name="grammar">Optional GBNF grammar that the reply is forced to follow.</param>
+    public Task<Generation> Generate(Lane lane, int maxTokens, Func<string, bool>? onText, CancellationToken cancel, float? temperature = null, string? grammar = null, bool mayUseReserve = false)
+    {
+        var work = new Work
+        {
+            Sampler = new DefaultSamplingPipeline
+            {
+                Temperature = temperature ?? Advised.Temperature, TopK = Advised.TopK, TopP = Advised.TopP, MinP = Advised.MinP,
+                RepeatPenalty = 1,   // code repeats itself for good reasons
+                Seed = (uint)Random.Shared.Next(), Grammar = grammar == null ? null : new Grammar(grammar, "root"),
+            },
+            Decoder = new StreamingTokenDecoder(_context) { DecodeSpecialTokens = true },
+            MaxTokens = maxTokens, OnText = onText, Cancel = cancel, MayUseReserve = mayUseReserve,
+        };
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            // Something has to be read to know what comes next. After a stop that is the last token written, which was never read back.
+            if (lane.Unread == 0) throw new InvalidOperationException($"Lane {lane.Id} has nothing new to answer.");
+            if (lane.Work != null) throw new InvalidOperationException($"Lane {lane.Id} is already busy.");
+            lane.Work = work;
+            Monitor.PulseAll(_gate);
+        }
+        return work.Done.Task;
+    }
+
+    void Loop()
+    {
+        var batch = new LLamaBatch();
+        while (true)
+        {
+            Lane[] active;
+            lock (_gate)
+            {
+                while (!_closing && _chores.Count == 0 && _lanes.All(l => l.Work == null)) Monitor.Wait(_gate);
+                while (_chores.TryDequeue(out var chore)) chore();
+                if (_closing) break;
+                active = [.. _lanes.Where(l => l.Work != null)];
+            }
+            try { Step(batch, active); }
+            catch (Exception e)
+            {
+                // The state on the graphics card is unknown now. Start clean; every lane still has its tokens and will be read again.
+                try { _context.NativeHandle.MemoryClear(); } catch { /* the original error is the one that matters */ }
+                foreach (var lane in _lanes) lane.Read = 0;
+                foreach (var lane in active)
+                    if (lane.Work is { } work) { lane.Work = null; work.Sampler.Dispose(); work.Done.TrySetException(new InvalidOperationException($"The language model failed: {e.Message}. See logs\\engine.log.", e)); }
+            }
+        }
+        foreach (var lane in _lanes)
+            if (lane.Work is { } work) Finish(lane, work, StopReason.Stopped);
+    }
+
+    void Step(LLamaBatch batch, Lane[] lanes)
+    {
+        foreach (var lane in lanes)
+            if (lane.Work!.Cancel.IsCancellationRequested) Finish(lane, lane.Work, StopReason.Stopped);
+        MakeRoom(lanes);
+        lanes = [.. lanes.Where(l => l.Work != null)];
+        if (lanes.Length == 0) return;
+
+        batch.Clear();
+        var ready = new List<(Lane Lane, int Index)>();
+        var taken = new List<(Lane Lane, int Count)>();
+        // Lanes that are writing need one token each and go first. The rest of the batch is shared by the lanes that still have to read.
+        var room = lanes.Any(l => l.Unread == 1) ? PoliteBatch : BatchSize - lanes.Length;
+        var readers = lanes.Count(l => l.Unread > 1);
+        foreach (var lane in lanes.OrderBy(l => l.Unread))
+        {
+            var take = lane.Unread == 1 ? 1 : Math.Min(lane.Unread, room / readers--);
+            if (lane.Unread > 1) room -= take;
+            for (var i = 0; i < take; i++)
+            {
+                var last = lane.Read + i == lane.Tokens.Count - 1;
+                if (last) ready.Add((lane, batch.TokenCount));
+                batch.Add(lane.Tokens[lane.Read + i], lane.Read + i, (LLamaSeqId)lane.Id, last);
+            }
+            taken.Add((lane, take));
+        }
+
+        var result = _context.NativeHandle.Decode(batch);
+        if (result == DecodeResult.NoKvSlot)
+        {
+            var biggest = lanes.MaxBy(l => l.Length)!;
+            Finish(biggest, biggest.Work!, StopReason.ContextFull);
+            return;
+        }
+        if (result != DecodeResult.Ok) throw new InvalidOperationException(result.ToString());
+        foreach (var (lane, count) in taken) lane.Read += count;
+
+        foreach (var (lane, index) in ready)
+        {
+            var work = lane.Work!;
+            var token = work.Sampler.Sample(_context.NativeHandle, index);
+            if (work.Written == 0) work.Started = Stopwatch.GetTimestamp();
+            if (token.IsEndOfGeneration(_model.Vocab)) { Finish(lane, work, StopReason.Finished); continue; }
+
+            lane.Tokens.Add(token);
+            work.Written++;
+            Interlocked.Increment(ref _written);
+            work.Decoder.Add(token);
+            var piece = work.Decoder.Read();
+            work.Text.Append(piece);
+            if (work.Written % 16 == 0) lane.Speed = work.Written / Stopwatch.GetElapsedTime(work.Started).TotalSeconds;
+            if (work.OnText?.Invoke(piece) == false) Finish(lane, work, StopReason.Stopped);
+            else if (work.Written >= work.MaxTokens) Finish(lane, work, StopReason.TooLong);
+        }
+    }
+
+    /// <summary>When the shared context is full, the biggest lane has to stop and summarise.</summary>
+    void MakeRoom(Lane[] lanes)
+    {
+        var busy = lanes.Where(l => l.Work != null).ToArray();
+        var free = ContextSize - Used - busy.Length;
+        if (free <= 0 && busy.Length > 0) Finish(busy.MaxBy(l => l.Length)!, StopReason.ContextFull);
+        else if (free < Reserve && busy.Where(l => !l.Work!.MayUseReserve).MaxBy(l => l.Length) is { } biggest) Finish(biggest, StopReason.ContextFull);
+    }
+
+    static void Finish(Lane lane, StopReason reason) => Finish(lane, lane.Work!, reason);
+
+    static void Finish(Lane lane, Work work, StopReason reason)
+    {
+        lane.Work = null;
+        work.Sampler.Dispose();
+        work.Done.TrySetResult(new(work.Text.ToString(), reason, work.Written, work.Written == 0 ? 0 : Stopwatch.GetElapsedTime(work.Started).TotalSeconds));
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_closing) return;
+            _closing = true;
+            Monitor.PulseAll(_gate);
+        }
+        _thread.Join();
+        _context.Dispose();
+        _model.Dispose();
+    }
+}

@@ -1,0 +1,167 @@
+{
+  "title": "CSS",
+  "extensions": [
+    ".css",
+    ".scss",
+    ".less"
+  ],
+  "options": [
+    {
+      "key": "colours",
+      "label": "Colours",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "hex",
+          "rule": "Write colours as #rrggbb."
+        },
+        {
+          "name": "hsl",
+          "rule": "Write colours with hsl().",
+          "check": {
+            "forbid": "#[0-9a-fA-F]{3,8}\\b(?!.*\\{)"
+          }
+        },
+        {
+          "name": "oklch",
+          "rule": "Write colours with oklch().",
+          "check": {
+            "forbid": "#[0-9a-fA-F]{3,8}\\b(?!.*\\{)"
+          }
+        }
+      ]
+    },
+    {
+      "key": "variables",
+      "label": "Variables",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "for all colours",
+          "rule": "Put every colour in a custom property on :root, and use only those elsewhere.",
+          "check": {
+            "forbid": "^\\s*(?!--|\\$|@)[\\w-]+\\s*:.*(?:#[0-9a-fA-F]{3,8}\\b|rgba?\\(|hsla?\\(|oklch\\()"
+          }
+        }
+      ]
+    },
+    {
+      "key": "names",
+      "label": "Names of classes",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "BEM",
+          "rule": "Name classes by BEM: block__element--modifier."
+        },
+        {
+          "name": "kebab-case",
+          "rule": "Name classes in kebab-case, short and by meaning."
+        },
+        {
+          "name": "utility classes",
+          "rule": "Prefer the utility classes of the framework in the project over new classes."
+        }
+      ]
+    },
+    {
+      "key": "nesting",
+      "label": "Nesting",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "yes",
+          "rule": "Use native nesting, at most two levels deep."
+        },
+        {
+          "name": "no",
+          "rule": "Do not nest rules."
+        }
+      ]
+    },
+    {
+      "key": "order",
+      "label": "Order of properties",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "alphabetical",
+          "rule": "Put properties in alphabetical order."
+        },
+        {
+          "name": "by kind",
+          "rule": "Order properties by kind: position, layout, size, text, colours, other."
+        }
+      ]
+    },
+    {
+      "key": "important",
+      "label": "!important",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "never",
+          "rule": "Never use !important.",
+          "check": {
+            "forbid": "!important"
+          }
+        }
+      ]
+    },
+    {
+      "key": "sections",
+      "label": "Comments per section",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "yes",
+          "rule": "Start every section of the style sheet with a comment that names it."
+        }
+      ]
+    },
+    {
+      "key": "indent",
+      "label": "Indentation",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "2 spaces",
+          "rule": "Indent with 2 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "4 spaces",
+          "rule": "Indent with 4 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "tabs",
+          "rule": "Indent with tabs.",
+          "check": {
+            "forbid": "^ {2,}(?![ *])"
+          }
+        }
+      ]
+    }
+  ]
+}

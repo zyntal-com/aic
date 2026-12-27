@@ -1,0 +1,763 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using AiCoding.Agents;
+using AiCoding.Engine;
+using AiCoding.Memory;
+using AiCoding.Ui;
+
+namespace AiCoding;
+
+/// <summary>Ties everything together: loads the model, reads what the user types and carries out the commands.</summary>
+sealed class App : IDisposable
+{
+    record Command(string Name, string Hint, string Description, Func<string, Task> Run, Func<IEnumerable<Suggestion>>? Values = null);
+
+    readonly Options _options;
+    readonly Workspace _workspace;
+    readonly Library _library;
+    readonly LongTermMemory _memory;
+    readonly StyleGuide _style;
+    readonly Git _git;
+    readonly Permissions _permissions;
+    readonly Models _models;
+    readonly Downloads _downloads;
+    readonly SystemStats? _stats;
+    readonly Screen _screen;
+    readonly List<McpConnection> _servers = [];
+    readonly List<Command> _commands;
+    readonly SessionStore _sessions;
+    Session _session;
+    ModelEngine? _engine;
+    Team? _team;
+    string _shellOutput = "";
+    bool _leaving;
+    (long At, List<string> Files) _fileList;
+
+    public App(Options options, string folder, bool interactive)
+    {
+        _options = options;
+        _workspace = new Workspace(folder);
+        _library = new Library(_workspace);
+        _memory = new LongTermMemory(_workspace);
+        _style = new StyleGuide(_workspace);
+        _git = new Git(_workspace);
+        _models = new Models(options);
+        _downloads = new Downloads(options) { OnChange = DownloadChanged };
+        _downloads.FindUnfinished();
+        _sessions = new SessionStore(_workspace, options);
+        _session = _sessions.Start();
+        _screen = new Screen(interactive) { Tasks = TaskLines, Status = StatusLine, Mode = ModeLine, Header = Header, Suggest = Suggest, Pages = Pages, OnTyped = Remember };
+        _permissions = new Permissions(options, _screen.Ask, _screen.Interactive);
+        _screen.OnEscape = () => { if (_team?.Interrupt() != true && _team?.Tasks.Any(t => !t.IsOver) == true) Say("Workers go on. Use /stop to stop them.", Color.Dim); };
+        _screen.OnSwitchMode = () => _permissions.Mode = (Mode)(((int)_permissions.Mode + 1) % 3);
+        _commands = Commands();
+        ApplyLook();
+        if (_screen.Interactive) _stats = new SystemStats(options, [_workspace.Root, _downloads.Folder], text => _screen.PrintBox("almost full", text, Color.Error));
+    }
+
+    void Remember(string typed)
+    {
+        try { _sessions.Remember(typed); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Say($"This could not be kept for the up arrow: {e.Message}", Color.Warning); }
+    }
+
+    void ApplyLook()
+    {
+        Theme.Use(_options.Theme);
+        Theme.Animated = _options.Animations;
+        _screen.Fixed = _options.Layout != "flowing";
+        _screen.Level = _options.Output switch { "quiet" => 0, "detailed" => 2, _ => 1 };
+    }
+
+    /// <summary>The coordinator and all tasks, for Tab.</summary>
+    List<Page> Pages()
+    {
+        if (_team is not { } team) return [];
+        return [new("coordinator", "coordinator", Color.Accent, () => [($"{(team.CoordinatorBusy ? Theme.Frame(Environment.TickCount64 / 1000.0) + " " + team.Activity.Doing : "listening")}", team.CoordinatorBusy ? Color.Busy : Color.Dim)], () => team.Coordinator.Recent(), Ask),
+            .. team.Tasks.Reverse().Select(t => new Page($"{t.Id}", $"{(t.State switch { State.Done => "✓", State.Running => "●", State.Waiting => "○", _ => "✗" })} {t.Id} {t.Title}", Color.Task(t.Id),
+                () => Head(t), () => t.Agent?.Recent() ?? "\n── asked ──\n" + t.Instructions, text => { if (!team.Tell(t.Id, text)) Say($"Task {t.Id} is over, so it does not hear this: {text}", Color.Warning); }))];
+
+        static IEnumerable<(string, string)> Head(WorkItem t)
+        {
+            yield return ($"{(t.State == State.Running ? Theme.Frame(Environment.TickCount64 / 1000.0) + " " + t.Activity.Doing : t.State.ToString().ToLowerInvariant())} · {t.Role.Name} · step {t.Activity.Steps} · {Time(t.Clock.Elapsed)} · {(t.Activity.Lane?.Length ?? 0) / 1000.0:F1}k context · {t.Activity.Lane?.Speed ?? 0:F0} t/s{(t.Files.Changed.Any() ? $" · changed {string.Join(", ", t.Files.Changed)}" : "")}", t.State == State.Running ? Color.Busy : Color.Dim);
+            var plan = t.Toolbox?.Plan ?? [];
+            var current = plan.ToList().FindIndex(p => p.State != 'x');
+            for (var i = 0; i < plan.Count; i++) yield return ($"  {(plan[i].State == 'x' ? "✓" : i == current ? "▸" : " ")} {i + 1}. {plan[i].Text}", plan[i].State == 'x' ? Color.Dim : i == current ? Color.Task(t.Id) : Color.Text);
+        }
+    }
+
+    void Say(string text, string color = Color.Text) => _screen.Print("", text, color);
+
+    // ---- Starting ----
+
+    async Task Load()
+    {
+        var file = _models.Find(_options.Model);
+        if (file == null)
+        {
+            if (_models.All() is not [var first, ..]) throw new InvalidOperationException("No model was found. Start aic without -p once: it helps you to get one. Or add your folder with models to modelFolders in options.json.");
+            if (_options.Model != "") Say($"The model \"{_options.Model}\" was not found.", Color.Warning);
+            file = first;
+        }
+        Say($"Loading {file.Name} ({file.SizeGb:F1} GB)...", Color.Dim);
+        _team?.Dispose();
+        _engine?.Dispose();
+        (_team, _engine) = (null, null);
+        var clock = Stopwatch.StartNew();
+        _engine = await Task.Run(() => new ModelEngine(file, _options, Team.LanesFor(_options)));
+        _team = NewTeam();
+        Say($"Ready in {clock.Elapsed.TotalSeconds:F0} s: {_engine.ContextSize / 1024}k context, {_engine.VramGb:F1} GB of graphics memory, on {_engine.Device}.", Color.Dim);
+        foreach (var warning in Warnings(_engine, _options)) Say(warning, Color.Warning);
+    }
+
+    Team NewTeam() => new(_engine!, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers);
+
+    public static IEnumerable<string> Warnings(ModelEngine engine, Options options)
+    {
+        if (engine.ContextSize < options.ContextSize) yield return $"This model only supports {engine.TrainedContext / 1024}k of context, less than the {options.ContextSize / 1024}k you want.";
+        if (engine.VramGb > options.MaxVramGb) yield return $"This is more than your limit of {options.MaxVramGb} GB. Choose a smaller version of this model, or a smaller context in /settings.";
+        if (engine.FreeVramGb > 0 && engine.VramGb > engine.FreeVramGb) yield return $"Only {engine.FreeVramGb:F1} GB was free, so a part went to normal memory and it will be slow. Close other programs that use the graphics card.";
+    }
+
+    async Task ConnectServers()
+    {
+        foreach (var (name, server) in _options.McpServers.Where(s => s.Value.Enabled))
+            try
+            {
+                var connection = await McpConnection.Open(name, server, _workspace.Root, CancellationToken.None);
+                _servers.Add(connection);
+                Say($"MCP server {name}: {connection.Tools.Count} tools.", Color.Dim);
+            }
+            catch (Exception e) { Say($"MCP server {name} does not work: {e.Message}", Color.Warning); }
+    }
+
+    /// <param name="goOn">Go on with the last conversation in this folder.</param>
+    public async Task<int> Run(bool goOn = false)
+    {
+        _screen.LoadHistory(_sessions.History());
+        // In the fixed layout the header already says all this.
+        if (!_screen.Fixed) _screen.PrintPainted([.. Welcome(), "", Keys], Color.Accent);
+        await ConnectServers();
+        if (_models.All().Count == 0 && !await FirstModel()) return 0;
+        await Load();
+        _ = LookForUpdate();
+        Say(_library.RulesFile() is { } rules ? $"Following {rules}." : "This project has no AGENTS.md yet. /init studies the project and writes one, which is then always read, and a README.md.", Color.Dim);
+        if (_sessions.All().FirstOrDefault() is { } last)
+        {
+            if (goOn || _options.ResumeAtStart) await GoOn(last);
+            else Say($"Last time here, {When(last.Changed)}: \"{Cut(last.Summary().Title, 70)}\". /resume picks it up again.", Color.Dim);
+        }
+        else if (goOn) Say("There is no earlier conversation in this folder.", Color.Dim);
+        while (!_leaving && _screen.ReadLine() is { } line)
+            try { await Handle(line); }
+            catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException or HttpRequestException or ToolException or UnauthorizedAccessException or LLama.Exceptions.RuntimeError) { Say(e.Message, Color.Error); }
+        return 0;
+    }
+
+    /// <summary>The first start: helps to get a model, and waits until it is there.</summary>
+    /// <returns>False when the user wants to leave.</returns>
+    async Task<bool> FirstModel()
+    {
+        _screen.PrintBox("welcome", """
+            aic runs completely on your own graphics card, so it needs a model: one large file from Hugging Face. No account is needed.
+            Choose a model below, and press Enter on the first one in the list. It is about 7.5 GB, and the best in our tests for a card with 12 GB or more.
+            Do you have .gguf models already? Then add their folder.
+            """, Color.Accent);
+        while (_models.All().Count == 0)
+        {
+            if (_downloads.All.All(d => d.State is not (DownloadState.Busy or DownloadState.Waiting)))
+                switch (_screen.Choose("There is no model yet", [new("Choose a model", "", "aic starts by itself when it is downloaded."), new("Add a folder with models", "", "In the settings, at \"Folders with models\"."), new("Leave aic")]))
+                {
+                    case 0: await OpenModels("Recommended"); break;
+                    case 1: _screen.OpenPanel("aic settings", new SettingsTabs(_options, _models, _style, _memory, _library, ApplyLook).Build, "Model"); break;
+                    default: return false;
+                }
+            else await OpenModels("Downloads");
+            if (_downloads.All.All(d => d.State is not (DownloadState.Busy or DownloadState.Waiting))) continue;
+            Say("aic starts by itself when the model is here. Esc goes back to the models; the download goes on where it was.", Color.Dim);
+            while (_downloads.All.Any(d => d.State is DownloadState.Busy or DownloadState.Waiting))
+            {
+                if (Console.KeyAvailable && Console.ReadKey(intercept: true).Key == ConsoleKey.Escape) break;
+                await Task.Delay(100);
+            }
+        }
+        if (_downloads.All.FirstOrDefault(d => d.State == DownloadState.Done) is { } done) { _options.Model = done.Name; _options.Save(); }
+        return true;
+    }
+
+    // ---- Updates ----
+
+    async Task LookForUpdate()
+    {
+        if (_options.Updates == "off" || await Updater.CheckDaily() is not { } version) return;
+        if (_options.Updates == "auto") await Update(version);
+        else _screen.PrintBox("a new version", $"aic {version} is here; you have {Updater.Version}. Install it with /update.", Color.Good);
+    }
+
+    async Task Update(string? version = null)
+    {
+        try
+        {
+            if (Updater.Installation == null) { Say($"This is aic {Updater.Version}, run from the source. Update it with git pull and setup.ps1.", Color.Dim); return; }
+            if ((version ??= await Updater.Check()) == null) { Say($"aic {Updater.Version} is the newest version.", Color.Dim); return; }
+            await Updater.Install(version!, text => Say(text, Color.Dim));
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or InvalidOperationException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { Say($"The update did not work: {e.Message}", Color.Error); }
+    }
+
+    /// <summary>Does one request without a user at the keyboard.</summary>
+    public async Task<int> RunOnce(string request, bool auto, bool plan)
+    {
+        _permissions.Mode = auto ? Mode.Auto : plan ? Mode.Plan : Mode.Build;
+        await ConnectServers();
+        await Load();
+        await Handle(request);
+        while (!_team!.IsIdle) await Task.Delay(100);
+        await Task.Delay(300);
+        while (!_team.IsIdle) await Task.Delay(100);
+        return _team.Tasks.Any(t => t.State != State.Done) ? 1 : 0;
+    }
+
+    async Task Handle(string line)
+    {
+        if (line.StartsWith('!')) { await RunForUser(line[1..].Trim()); return; }
+        if (Regex.Match(line, @"^/ ?([\w-]+)(?:\s+(.*))?$", RegexOptions.Singleline) is { Success: true } m)
+        {
+            var (name, rest) = (m.Groups[1].Value.ToLowerInvariant(), m.Groups[2].Value.Trim());
+            if (_commands.FirstOrDefault(c => c.Name == name) is { } command) { await command.Run(rest); return; }
+            if (_library.Find("commands", name) is { } custom)
+            {
+                // A command may come with a project from somebody else, so it can never switch off the questions.
+                var text = custom.Text.Contains("$ARGUMENTS") ? custom.Text.Replace("$ARGUMENTS", rest) : custom.Text + (rest == "" ? "" : "\n\n" + rest);
+                if (custom.Get("mode") is { Length: > 0 } mode && Enum.TryParse<Mode>(mode, true, out var wanted) && wanted != Mode.Auto) _permissions.Mode = wanted;
+                Ask(text);
+                return;
+            }
+            Say($"There is no command /{name}. Type / to see them all.", Color.Warning);
+            return;
+        }
+        Ask(line);
+    }
+
+    void Ask(string text)
+    {
+        var files = Regex.Matches(text, @"(?<!\S)@(\S+)").Select(m => m.Groups[1].Value.TrimEnd('.', ',', ')', '?', '!')).Where(f => File.Exists(Path.Combine(_workspace.Root, f)) || Directory.Exists(Path.Combine(_workspace.Root, f))).Distinct().ToList();
+        if (files.Count > 0) text += $"\n\n(The user points at: {string.Join(", ", files)}. Read what matters of it.)";
+        if (_shellOutput != "") text = $"{_shellOutput}\n\n{text}";
+        _shellOutput = "";
+        _team!.Say(text);
+    }
+
+    async Task RunForUser(string command)
+    {
+        if (command == "") return;
+        var (code, output) = await Shell.Run(command, _workspace.Root, 600, CancellationToken.None);
+        Say(output.TrimEnd() + (code == 0 ? "" : $"\n(exit code {code})"));
+        _shellOutput = $"(The user ran this command: {command}\nExit code {code}\n{Shell.Shorten(output, 8000)})";
+    }
+
+    // ---- What the screen shows ----
+
+    static readonly string[] Words = ["Tinkering", "Pondering", "Hammering", "Brewing", "Untangling", "Sketching", "Polishing", "Puzzling", "Assembling", "Soldering", "Percolating", "Refining", "Whittling", "Calibrating", "Forging", "Simmering", "Weaving", "Sharpening"];
+    long _busySince, _writtenBefore;
+
+    static string Time(TimeSpan time) => time.TotalMinutes < 1 ? $"{time.Seconds}s" : time.TotalHours < 1 ? $"{time.Minutes}m {time.Seconds}s" : $"{(int)time.TotalHours}h {time.Minutes}m";
+    static string Amount(long tokens) => tokens < 1000 ? $"{tokens}" : (tokens / 1000.0).ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + "k";
+
+    /// <summary>What is going on right now: the waiting line, and every task with its plan.</summary>
+    IEnumerable<(string Text, string Color)> TaskLines()
+    {
+        var download = _downloads.Current is { } d ? $"↓ {d.Name}  {d.Describe()}" : "";
+        if (_team is not { } team || _engine is not { } engine || team.IsIdle && _busySince == 0)
+        {
+            if (download != "") yield return (download, Color.Accent);
+            yield break;
+        }
+        if (team.IsIdle)
+        {
+            var (took, wrote) = (Stopwatch.GetElapsedTime(_busySince), engine.Written - _writtenBefore);
+            _busySince = 0;
+            _ = Task.Run(CommitAfterWork);
+            if (took.TotalSeconds > 5) _ = Task.Run(() => Say($"✻ Worked for {Time(took)} · {Amount(wrote)} tokens", Color.Dim));
+            yield break;
+        }
+        if (_busySince == 0) (_busySince, _writtenBefore) = (Stopwatch.GetTimestamp(), engine.Written);
+        var busy = Stopwatch.GetElapsedTime(_busySince);
+        var tasks = team.Tasks.Where(t => !t.IsOver).ToList();
+        yield return ($"{Theme.Frame(busy.TotalSeconds)} {(_screen.IsAsking ? "Waiting for your answer" : Words[(int)((busy.TotalSeconds / 12 + _busySince % 1000) % Words.Length)] + "…")} ({Time(busy)} · ↓ {Amount(engine.Written - _writtenBefore)} tokens{(team.CoordinatorBusy ? $" · coordinator {team.Activity.Doing}" : "")})", Color.Busy);
+        if (download != "") yield return (download, Color.Accent);
+        foreach (var task in tasks)
+        {
+            var color = Color.Task(task.Id);
+            if (task.State == State.Waiting) { yield return ($"○ {task.Id} {Cut(task.Title, 50)}: waiting", Color.Dim); continue; }
+            var (lane, plan) = (task.Activity.Lane, task.Toolbox?.Plan ?? []);
+            yield return ($"● {task.Id} {Cut(task.Title, 40)}: {task.Activity.Doing}  {Time(task.Clock.Elapsed)}{(plan.Count > 0 ? $"  {plan.Count(p => p.State == 'x')}/{plan.Count}" : "")}  {(lane?.Length ?? 0) / 1000.0:F1}k  {lane?.Speed ?? 0:F0} t/s", color);
+            // With one or two tasks there is room for the whole plan, otherwise only for the step it is at.
+            var current = Math.Max(0, plan.ToList().FindIndex(p => p.State != 'x'));
+            for (var i = 0; i < plan.Count; i++)
+                if (tasks.Count <= 2 || i == current)
+                    yield return ($"    {(plan[i].State == 'x' ? "✓" : i == current ? "▸" : " ")} {i + 1}. {plan[i].Text}", plan[i].State == 'x' ? Color.Dim : i == current ? color : Color.Text);
+        }
+    }
+
+    IEnumerable<string> Welcome()
+    {
+        static string Logo(string line) => Theme.Gradient(line, Theme.Current.Busy, Theme.Current.Accent, 11);
+        yield return $"{Logo("▄▀█ █ █▀▀")}   your team of programmers   {Color.Dim}{Updater.Version} · highly experimental";
+        yield return $"{Logo("█▀█ █ █▄▄")}   {Color.Dim}{Cut(_workspace.Root, 60)}";
+    }
+
+    static string Keys => string.Join("   ", new[] { ("Tab", "agents"), ("Shift+Tab", "mode"), ("/", "commands"), ("@", "files"), ("!", "PowerShell"), ("PgUp PgDn", "scroll") }.Select(k => $"{Color.Accent}{k.Item1}{Color.Dim} {k.Item2}"));
+
+    /// <summary>Stays at the top. The keys are left out when the window is too narrow for them.</summary>
+    IReadOnlyList<string> Header(int width) => [.. Frame.Box("", Welcome(), width, Color.Accent, Screen.VisibleWidth(Keys) < width - 6 ? Keys : "")];
+
+    (string, string) ModeLine() => _permissions.Mode switch { Mode.Plan => ("plan · only looks", Color.Accent), Mode.Auto => ("auto · never asks", Color.Warning), _ => ("build", Color.Good) };
+
+    /// <summary>The model and its context on the left, and this PC on the right.</summary>
+    (string, string) StatusLine(int room)
+    {
+        if (_engine is not { } engine) return ($"{Color.Dim}loading", _stats?.Line(room - 10) ?? "");
+        var part = engine.Used / (double)engine.ContextSize;
+        const int bar = 10;
+        var full = (int)Math.Ceiling(part * bar);
+        var colour = part > 0.85 ? Color.Error : part > 0.6 ? Color.Warning : Color.Good;
+        var context = $"{colour}{new string('▰', full)}{Color.Dim}{new string('▱', bar - full)} {(engine.Used + 500) / 1000}k of {engine.ContextSize / 1024}k";
+        var name = $"{Color.Dim}{Cut(engine.File.Name, Math.Max(12, room - 24))} · {context}";
+        var stats = _stats?.Line(room - Screen.VisibleWidth(name) - 2) ?? "";
+        return (stats == "" && Screen.VisibleWidth(name) + 24 < room ? $"{name}{Color.Dim} · {engine.VramGb:F1} GB · /help" : name, stats);
+    }
+
+    static string Cut(string text, int most) => text.Length <= most ? text : text[..(most - 1)] + "…";
+
+    List<Suggestion> Suggest(string before)
+    {
+        if (Regex.Match(before, @"^/([\w-]*)$") is { Success: true } start)
+            return [.. _commands.Select(c => new Suggestion($"/{c.Name}{(c.Hint == "" ? "" : " ")}", $"/{c.Name} {c.Hint}", c.Description))
+                .Concat(_library.All("commands").Select(c => new Suggestion($"/{c.Name} ", $"/{c.Name}", c.Get("description"))))
+                .Where(s => s.Insert.StartsWith(before, StringComparison.OrdinalIgnoreCase)).OrderBy(s => s.Insert)];
+        if (Regex.Match(before, @"^/([\w-]+) (\S*)$") is { Success: true } value && _commands.FirstOrDefault(c => c.Name == value.Groups[1].Value)?.Values is { } values)
+            return [.. values().Where(v => v.Insert.Contains(value.Groups[2].Value, StringComparison.OrdinalIgnoreCase))];
+        if (Regex.Match(before, @"(?:^|\s)@(\S*)$") is { Success: true } file) return SuggestFiles(file.Groups[1].Value);
+        return [];
+    }
+
+    /// <summary>Finds files by loosely typed letters: "usrctl" finds src/UserController.php.</summary>
+    List<Suggestion> SuggestFiles(string typed)
+    {
+        if (_fileList.Files == null || Environment.TickCount64 - _fileList.At > 5000)
+        {
+            var files = _workspace.Files().Take(20000).Select(_workspace.Relative).ToList();
+            _fileList = (Environment.TickCount64, [.. files, .. files.Where(f => f.Contains('/')).Select(f => f[..(f.LastIndexOf('/') + 1)]).Distinct()]);
+        }
+        return [.. _fileList.Files.Select(f => (File: f, Score: Score(f, typed))).Where(f => f.Score >= 0).OrderByDescending(f => f.Score).ThenBy(f => f.File.Length).Take(20)
+            .Select(f => new Suggestion($"@{f.File} ", f.File))];
+
+        static int Score(string file, string typed)
+        {
+            if (typed == "") return 0;
+            var name = file[(file.TrimEnd('/').LastIndexOf('/') + 1)..];
+            if (name.StartsWith(typed, StringComparison.OrdinalIgnoreCase)) return 1000;
+            if (name.Contains(typed, StringComparison.OrdinalIgnoreCase)) return 800;
+            if (file.Contains(typed, StringComparison.OrdinalIgnoreCase)) return 600;
+            var (at, score, last) = (0, 300, -1);
+            foreach (var letter in typed)
+            {
+                var next = file.IndexOf(letter.ToString(), at, StringComparison.OrdinalIgnoreCase);
+                if (next < 0) return -1;
+                score += next == last + 1 ? 3 : next == 0 || file[next - 1] is '/' or '.' or '_' or '-' || char.IsUpper(file[next]) ? 2 : -1;
+                (last, at) = (next, next + 1);
+            }
+            return Math.Max(score, 0);
+        }
+    }
+
+    // ---- Commands ----
+
+    List<Command> Commands()
+    {
+        Task Done(Action action) { action(); return Task.CompletedTask; }
+        IEnumerable<Suggestion> TaskIds() => _team?.Tasks.Select(t => new Suggestion($"{t.Id}", $"{t.Id}", t.Title)) ?? [];
+        WorkItem Chosen(string rest) => (int.TryParse(rest, out var id) ? _team!.Tasks.FirstOrDefault(t => t.Id == id) : rest == "" ? _team!.Tasks.LastOrDefault(t => t.State != State.Waiting) : null)
+            ?? throw new ToolException("There is no such task. /tasks shows them.");
+        return
+        [
+            new("help", "", "What everything does", _ => Done(Help)),
+            new("settings", "[tab]", "All settings, on one screen with tabs", r => OpenSettings(r), () => new[] { "Model", "Agents", "Permissions", "Style", "Git & docs", "Memory", "Look", "Tools" }.Select(t => new Suggestion(t, t))),
+            new("think", "[role] [level]", "How much everybody thinks: the coordinator, the coders, the reviewers...", ChooseThinking, () => Options.ThinkingLevels.Concat(ThinkingRoles()).Select(l => new Suggestion(l, l))),
+            new("theme", "[name]", "Choose colours and animation, with a preview", r => Done(() =>
+            {
+                var at = Array.FindIndex(Theme.All, t => t.Name.Equals(r, StringComparison.OrdinalIgnoreCase));
+                if (at < 0) at = _screen.Choose("Theme", [.. Theme.All.Select(t => new MenuItem(t.Name, $"{t.Frames[^1]} {t.Description}"))], Array.IndexOf(Theme.All, Theme.Current), i => Theme.Use(Theme.All[i].Name));
+                if (at >= 0) { _options.Theme = Theme.All[at].Name; _options.Save(); }
+                ApplyLook();
+            }), () => Theme.All.Select(t => new Suggestion(t.Name, t.Name, t.Description))),
+            new("output", "[level]", "How much of the work you see: quiet, normal or detailed", r => Done(() =>
+            {
+                string[] levels = ["quiet", "normal", "detailed"];
+                var at = Array.IndexOf(levels, r.ToLowerInvariant());
+                if (at < 0) at = _screen.Choose("Output", [new("quiet", "only answers, results and problems"), new("normal", "also every step of the workers"), new("detailed", "also changes in the code and output of commands")], Array.IndexOf(levels, _options.Output));
+                if (at < 0) return;
+                _options.Output = levels[at];
+                _options.Save();
+                ApplyLook();
+                Say($"Output: {_options.Output}.", Color.Dim);
+            }), () => new[] { "quiet", "normal", "detailed" }.Select(l => new Suggestion(l, l))),
+            new("style", "[language]", "How your code should look, per language", OpenStyle, () => _style.All().Select(l => new Suggestion(l.Name, l.Name, l.Title))),
+            new("plan", "[request]", "Plan mode: study and plan, change nothing", r => Done(() => { SetMode(Mode.Plan); if (r != "") Ask(r); })),
+            new("go", "", "Carry out the plan", r => Done(() =>
+            {
+                if (_team!.Plan is not { } plan) { Say("There is no plan yet. Start with /plan and what you want.", Color.Warning); return; }
+                if (_permissions.Mode == Mode.Plan) SetMode(Mode.Build);
+                Ask($"I approve this plan. Carry it out now.{(r == "" ? "" : $" But: {r}")}\n\n{plan}");
+            })),
+            new("build", "[request]", "Build mode: changes files, asks before commands", r => Done(() => { SetMode(Mode.Build); if (r != "") Ask(r); })),
+            new("auto", "[request]", "Auto mode: never asks anything", r => Done(() => { SetMode(Mode.Auto); if (r != "") Ask(r); })),
+            new("model", "[name]", "All models: switch, search and download", ChooseModel, () => _models.All().Select(m => new Suggestion(m.Name, m.Name, $"{m.SizeGb:F1} GB"))),
+            new("get", "[words]", "Search for a model on Hugging Face and download it", r => OpenModels("Search", r)),
+            new("tasks", "", "All tasks and what they changed", _ => Done(ShowTasks)),
+            new("log", "[task]", "Everything a worker thought and did", r => Done(() => Say(Chosen(r).Agent?.Log ?? "Nothing yet.")), TaskIds),
+            new("tell", "task text", "Tell a running worker something", r => Done(() =>
+            {
+                if (Regex.Match(r, @"^(\d+)\s+(.+)$", RegexOptions.Singleline) is not { Success: true } m) Say("For example: /tell 2 use PDO instead of mysqli", Color.Warning);
+                else Say(_team!.Tell(int.Parse(m.Groups[1].Value), m.Groups[2].Value) ? "It hears this after its current step." : "That task is not running.", Color.Dim);
+            }), TaskIds),
+            new("stop", "[task]", "Stop one task, or everything", r => Done(() =>
+            {
+                if (r != "" && r != "all") { Say(int.TryParse(r, out var id) && _team!.Stop(id) ? "Stopping." : "That task is not running.", Color.Dim); return; }
+                _team!.Interrupt();
+                foreach (var task in _team.Tasks) _team.Stop(task.Id);
+                Say("Stopping everything.", Color.Dim);
+            }), TaskIds),
+            new("undo", "[task]", "Put back the files that a task changed", r => Done(() => Swap(Chosen(r), true)), TaskIds),
+            new("redo", "[task]", "Take back an undo", r => Done(() => Swap(Chosen(r), false)), TaskIds),
+            new("stats", "", "This PC: processor, memory, graphics card and disk", _ => Done(() => { if (_stats?.Meters.Count > 0) _screen.PrintPainted([.. _stats.Describe()], Color.Accent); else Say("The meters are off. Turn them on in /settings, tab Look.", Color.Dim); })),
+            new("diff", "[file]", "What changed since the last commit", async r => ShowDiff(await _git.Look("diff", r == "" ? null : r.TrimStart('@')))),
+            new("commit", "[message]", "Commit the files of the work; without a message the AI writes one", r => Commit(r, false)),
+            new("changelog", "[on, off, dated or release 1.2.0]", "Always write changes to CHANGELOG.md", r => r == "" ? OpenSettings("Git & docs", "Documents") : Done(() => SetChangelog(r)), () => new[] { "on", "off", "dated", "release" }.Select(l => new Suggestion(l, l))),
+            new("memory", "", "What is remembered about you and this project", _ => Done(ShowMemory)),
+            new("remember", "text", "Remember a wish for all your projects (start with \"project:\" for only this one)", r => Done(() =>
+            {
+                var here = r.StartsWith("project:", StringComparison.OrdinalIgnoreCase);
+                Say(_memory.Add(here ? r[8..] : r, here) ? "Remembered. It counts from the next task." : "That was already known, or it is too short or too long.", Color.Memory);
+            })),
+            new("forget", "number", "Forget something (see /memory for the numbers)", r => Done(() => Say(int.TryParse(r, out var n) && _memory.Forget(n) is { } gone ? $"Forgotten: {gone}" : "There is no such number. See /memory.", Color.Memory))),
+            new("practices", "", "The best practices, roles, skills and commands in use", _ => Done(ShowLibrary)),
+            new("new", "", "Start a new conversation", _ => Restart(_sessions.Start(), "A new conversation.")),
+            new("resume", "[last]", "Go on with an earlier conversation in this folder", r => Resume(r)),
+            new("sessions", "", "The conversations in all your project folders", _ => Done(ShowSessions)),
+            new("compact", "", "Summarise the conversation to free context", async _ =>
+            {
+                if (!_team!.IsIdle) { Say("Wait until everything is finished.", Color.Warning); return; }
+                var before = _engine!.Used;
+                await _team.Compact();
+                Say($"From {before / 1000.0:F1}k to {_engine.Used / 1000.0:F1}k tokens.", Color.Dim);
+            }),
+            new("status", "", "The model, its memory use and the settings that matter", _ => Done(ShowStatus)),
+            new("update", "", "Install the newest version of aic", _ => Update()),
+            new("exit", "", "Leave", _ => Done(() => _leaving = true)),
+        ];
+    }
+
+    void SetMode(Mode mode)
+    {
+        _permissions.Mode = mode;
+        Say(mode switch { Mode.Plan => "Plan mode: nothing is changed until you say /go.", Mode.Auto => "Auto mode: commands run without asking. Refused commands stay refused.", _ => "Build mode: changes files, asks before commands." }, Color.Dim);
+    }
+
+    void Help()
+    {
+        _screen.PrintBox("commands", string.Join('\n', _commands.Select(c => (Name: $"/{c.Name} {c.Hint}", c.Description)).Concat(_library.All("commands").Select(c => (Name: "/" + c.Name, Description: c.Get("description")))).OrderBy(c => c.Name)
+            .Select(c => $"{(c.Name.Length > 24 ? c.Name[..c.Name.IndexOf(' ')] : c.Name),-25}{c.Description}")), Color.Accent);
+        Say("""
+
+              @file                  point at a file; loose letters are enough
+              !command               run a PowerShell command yourself; the coordinator sees the output
+              Tab                    look into the agents live, one after the other; what you type there goes to that agent
+              Shift+Tab              switch between build, plan and auto
+              Esc                    interrupt the coordinator (workers go on, see /stop)
+              Ctrl+Enter             a new line
+              Ctrl+C twice           leave
+            """, Color.Dim);
+    }
+
+    public static void PrintModels(Options options)
+    {
+        var results = Bench.Results();
+        var number = 0;
+        foreach (var model in new Models(options).All())
+            Console.WriteLine($"{++number,2}  {model.Name,-42} {model.SizeGb,5:F1} GB  {(results.TryGetValue(model.Name, out var r) ? r.Describe() : "")}");
+    }
+
+    /// <summary>With a name it switches at once. Without one, the screen with all models opens.</summary>
+    async Task ChooseModel(string wanted)
+    {
+        if (wanted != "" && _models.Find(wanted) is { } found) { await Use(found); return; }
+        await OpenModels(wanted == "" ? "Installed" : "Search", wanted);
+    }
+
+    async Task OpenModels(string tab, string search = "")
+    {
+        var tabs = new ModelTabs(_options, _models, _downloads, _screen, _engine?.File.Name ?? "");
+        if (search != "") tabs.Look(search);
+        _screen.OpenPanel("aic models", tabs.Build, tab);
+        if (tabs.Chosen is { } chosen && chosen.Path != _engine?.File.Path) await Use(chosen);
+    }
+
+    async Task Use(ModelFile file)
+    {
+        if (!Free()) return;
+        var before = _options.Model;
+        _options.Model = file.Name;
+        try { await Load(); _options.Save(); }
+        catch (Exception e) when (before != file.Name && e is not OutOfMemoryException)
+        {
+            Say($"{file.Name} does not work: {e.Message}\nGoing back to the previous model.", Color.Error);
+            _options.Model = before;
+            await Load();
+        }
+    }
+
+    void DownloadChanged(Download d)
+    {
+        if (d.State == DownloadState.Busy) Say($"Downloading {d.Name} in the background. /model shows how far it is.", Color.Dim);
+        else if (d.State == DownloadState.Done) _screen.PrintBox("downloaded", $"{d.Name} is here. Use it with: /model {d.Name}", Color.Good);
+        else if (d.State == DownloadState.Failed) Say($"The download of {d.Name} failed: {d.Problem}. Go on with it in /model, tab Downloads.", Color.Error);
+        _screen.RefreshPanel();
+    }
+
+    bool Free()
+    {
+        if (_team?.IsIdle != false) return true;
+        Say("Work is still going on. Wait for it, or use /stop first.", Color.Warning);
+        return false;
+    }
+
+
+    void ShowDiff(string diff)
+    {
+        foreach (var line in Shell.Shorten(diff, 30000).Split('\n'))
+            Say(line, line.StartsWith('+') ? Color.Good : line.StartsWith('-') ? Color.Error : line.StartsWith("@@") ? Color.Accent : Color.Dim);
+    }
+
+    /// <summary>Commits what the tasks changed, or everything when they changed nothing.</summary>
+    /// <param name="sure">Do not ask first.</param>
+    async Task Commit(string message, bool sure)
+    {
+        if (!_git.IsRepository) { Say("This project is not a git repository. Start one with: !git init", Color.Warning); return; }
+        if (_team!.Tasks.Any(t => !t.IsOver)) { Say("Tasks are still running.", Color.Warning); return; }
+        var open = await _git.Uncommitted();
+        var work = _team.ToCommit().Where(open.Contains).ToArray();
+        var files = work.Length > 0 ? work : [.. open];
+        if (files.Length == 0) { Say("There is nothing to commit.", Color.Dim); return; }
+        if (message == "")
+        {
+            Say("Writing a message...", Color.Dim);
+            message = await _team.CommitMessage(await _git.Diff(files) is { Length: > 0 } diff ? diff : $"New files: {string.Join(", ", files)}", await _git.RecentMessages());
+        }
+        var mixed = files.Where(_team.ChangedBefore.Contains).ToArray();
+        if (!sure || mixed.Length > 0)
+        {
+            var question = $"Commit {files.Length} files?\n{string.Join('\n', files.Take(10).Select(f => $"  {f}"))}{(files.Length > 10 ? "\n  ..." : "")}{(mixed.Length > 0 && work.Length > 0 ? $"\nNote: you had changes of your own in {string.Join(", ", mixed)}. They go along." : "")}\n\n{message}";
+            // Outside of the input loop, as that is what reads the answer.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var answer = await _screen.Ask(question, [("Commit", ""), ("Do not commit", "")], CancellationToken.None);
+                    if (answer == "Do not commit") { Say("Not committed.", Color.Dim); return; }
+                    await Finish(answer == "Commit" ? message : answer);
+                }
+                catch (Exception e) when (e is InvalidOperationException or IOException) { Say(e.Message, Color.Error); }
+            });
+            return;
+        }
+        await Finish(message);
+
+        async Task Finish(string text)
+        {
+            var made = await _git.Commit(files, text);
+            _team!.Committed();
+            Say($"Committed: {made}", Color.Good);
+        }
+    }
+
+    /// <summary>When the work is done, and the settings say so.</summary>
+    async Task CommitAfterWork()
+    {
+        try { if (_options.GitCommits != "off" && _screen.Interactive && _team!.ToCommit().Length > 0 && _team.Tasks.All(t => t.State == State.Done || t.Committed)) await Commit("", _options.GitCommits == "auto"); }
+        catch (Exception e) when (e is InvalidOperationException or IOException or OperationCanceledException) { Say(e.Message, Color.Error); }
+    }
+
+    void SetChangelog(string wanted)
+    {
+        var words = wanted.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var file = new Changelog(_workspace, _options);
+        switch (words)
+        {
+            case ["release", var version] when Regex.IsMatch(version, @"^v?\d+(\.\d+){0,3}[\w.\-+]*$"):
+                Say(file.Release(version.TrimStart('v')) ? $"The open changes are now version {version.TrimStart('v')} in {file.FileName}." : "There are no open changes in the changelog.", Color.Dim);
+                return;
+            case ["release", ..]: Say("For example: /changelog release 1.2.0", Color.Warning); return;
+            case ["on"] or ["keep"]: _options.Changelog = "keep"; break;
+            case ["dated"]: _options.Changelog = "dated"; break;
+            case ["off"]: _options.Changelog = "off"; break;
+            default: Say("Choose on, off, dated, or release with a version.", Color.Warning); return;
+        }
+        _options.Save();
+        Say(_options.Changelog == "off" ? "No changelog." : $"From the next task, every change is written to {file.FileName}.", Color.Dim);
+    }
+
+    void ShowTasks()
+    {
+        if (_team!.Tasks.Length == 0) Say("No tasks yet.", Color.Dim);
+        foreach (var t in _team.Tasks) _screen.PrintBox($"task {t.Id}", $"  {t.State.ToString().ToLowerInvariant(),-8} {t.Clock.Elapsed:m\\:ss}  {t.Role.Name}: {t.Title}{string.Concat(t.Files.Changed.Select(f => $"\n     {f}"))}{string.Concat((t.Toolbox?.Plan ?? []).Select((p, i) => $"\n     {(p.State == 'x' ? "✓" : " ")} {i + 1}. {p.Text}"))}", Color.Task(t.Id));
+    }
+
+    void Swap(WorkItem task, bool undo)
+    {
+        if (!task.IsOver) { Say("This task is still working. Stop it first.", Color.Warning); return; }
+        var (restored, skipped) = _team!.Swap(task, undo);
+        Say(restored.Count == 0 && skipped.Count == 0 ? "Nothing to change back." : $"{(undo ? "Undid" : "Redid")} task {task.Id}: {string.Join(", ", restored)}", Color.Dim);
+        if (skipped.Count > 0) Say($"Left alone, because they were changed again later: {string.Join(", ", skipped)}", Color.Warning);
+        if (restored.Count > 0) _shellOutput = $"(The user {(undo ? "undid" : "redid")} the changes of task {task.Id} in: {string.Join(", ", restored)})";
+    }
+
+    void ShowMemory()
+    {
+        var all = _memory.All;
+        _screen.PrintBox("memory", all.Count == 0 ? "Nothing yet. Just say how you like things, or use /remember." : string.Join('\n', all.Select((m, i) => $"{i + 1,3}. {m.Text}{(m.Project ? "  (this project)" : "")}")), Color.Memory);
+        Say($"Files: {LongTermMemory.UserFile} and {_memory.ProjectFile}", Color.Dim);
+    }
+
+    void ShowLibrary()
+    {
+        foreach (var kind in (string[])["practices", "roles", "skills", "commands"])
+            Say($"{kind}: {string.Join(", ", _library.All(kind).Select(d => d.Name))}");
+        Say($"They are text files in {Options.Home}. A file with the same name in {Options.UserFolder}\\<kind> goes before it, and one in .aicoding\\<kind> of your project goes first.", Color.Dim);
+    }
+
+    void ShowStatus()
+    {
+        var e = _engine!;
+        _screen.PrintBox("status", $"""
+            model       {e.File.Name}, {e.File.SizeGb:F1} GB, on {e.Device}
+            context     {e.Used} of {e.ContextSize} tokens in use, shared by all tasks ({_options.ContextPrecision})
+            compression {_options.Compression}, from {_options.CompressAt}% of the context per conversation
+            memory      {e.VramGb:F1} GB of graphics memory, limit {_options.MaxVramGb} GB
+            sampling    temperature {e.Advised.Temperature:0.##}, top-k {e.Advised.TopK}, top-p {e.Advised.TopP:0.##}
+            tasks       up to {_options.ParallelTasks} at the same time, thinking {_options.Thinking}, questions {_options.Questions}
+            allowed     {string.Join(", ", _options.Permissions.Select(p => $"{p.Key}: {p.Value}"))}
+            mcp         {(_servers.Count == 0 ? "none" : string.Join(", ", _servers.Select(s => $"{s.Name} ({s.Tools.Count} tools)")))}
+            session     {_session.Name}
+            """, Color.Accent);
+    }
+
+    async Task Restart(Session session, string text)
+    {
+        if (!Free()) return;
+        _session = session;
+        _team!.Dispose();
+        for (var i = 0; i < Team.LanesFor(_options); i++) await _engine!.Clear(_engine[i]);
+        _team = NewTeam();
+        Say(text, Color.Dim);
+    }
+
+    static string When(DateTime time) => (DateTime.Today - time.Date).Days switch { 0 => $"today {time:HH:mm}", 1 => $"yesterday {time:HH:mm}", < 7 => $"{time.ToString("dddd HH:mm", System.Globalization.CultureInfo.InvariantCulture)}", _ => $"{time:yyyy-MM-dd HH:mm}" };
+
+    static MenuItem Row(Session session, bool withFolder)
+    {
+        var (title, messages) = session.Summary();
+        return new($"{When(session.Changed)}{(withFolder ? $"  {Path.GetFileName(session.Folder)}" : "")}", Cut(title, 90), $"{messages} messages, in {session.Folder}");
+    }
+
+    async Task Resume(string wanted)
+    {
+        var all = _sessions.All().Where(s => s.Name != _session.Name).ToList();
+        if (all.Count == 0) { Say("There is no earlier conversation in this folder. /sessions shows those in other folders.", Color.Dim); return; }
+        var chosen = wanted == "last" ? 0 : _screen.Choose("Earlier conversations in this folder", [.. all.Select(s => Row(s, false))]);
+        if (chosen >= 0) await GoOn(all[chosen]);
+    }
+
+    /// <summary>Picks up a conversation: the coordinator knows it again, and the user sees it again.</summary>
+    async Task GoOn(Session session)
+    {
+        if (!Free()) return;
+        var entries = session.Entries;
+        const int most = 40;
+        if (entries.Count > most) Say($"... {entries.Count - most} earlier messages", Color.Dim);
+        foreach (var (at, who, text) in entries.TakeLast(most))
+            if (who == "User") _screen.PrintBox($"you, {When(at.LocalDateTime)}", text, Color.Accent);
+            else if (who == "Plan") _screen.PrintBox("plan", text, Color.Plan);
+            else if (who == "Assistant") Say(text);
+            else Say($"{who}{(who.StartsWith("Task") ? $": {text}" : "")}", Color.Dim);
+        await Restart(session, "This is where you were. Just go on.");
+    }
+
+    void ShowSessions()
+    {
+        var all = _sessions.Everywhere().Take(200).ToList();
+        if (all.Count == 0) { Say("There are no conversations yet.", Color.Dim); return; }
+        var chosen = _screen.Choose("Conversations in all folders", [.. all.Select(s => Row(s, true))]);
+        if (chosen < 0) return;
+        // The agents may only work in the folder where aic was started, so this one needs its own window.
+        if (all[chosen].Folder.Equals(_workspace.Root, StringComparison.OrdinalIgnoreCase)) Say("That one is in this folder: use /resume.", Color.Dim);
+        else Say($"That conversation belongs to another folder. Open it in a new terminal with:\n  aic \"{all[chosen].Folder}\" --resume", Color.Accent);
+    }
+
+    // ---- Settings ----
+
+    /// <summary>Opens the settings screen, and afterwards does what the changes need.</summary>
+    async Task OpenSettings(string tab = "", string group = "")
+    {
+        // What the model itself depends on, and what the coordinator was told when it started.
+        string Model() => JsonSerializer.Serialize(new object[] { _options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.Temperature });
+        string Coordinator() => JsonSerializer.Serialize(new object[] { _options.Compression, _options.CompressAt, _options.Questions, _options.ThinkingOf("coordinator") });
+        var (model, coordinator) = (Model(), Coordinator());
+        var tabs = new SettingsTabs(_options, _models, _style, _memory, _library, ApplyLook);
+        _screen.OpenPanel("aic settings", tabs.Build, tab, group);
+        ApplyLook();
+        if (model == Model() && coordinator == Coordinator()) return;
+        if (!_team!.IsIdle) { Say("Saved. A part of it counts after /new or a restart, as work is going on now.", Color.Dim); return; }
+        if (model != Model()) await Load(); else await Restart(_session, "The coordinator starts again with the new settings, and still knows the conversation.");
+    }
+
+    IEnumerable<string> ThinkingRoles() => _library.All("roles").Select(r => r.Name).Prepend("coordinator");
+
+    /// <summary>"/think max" is for everybody, "/think reviewer max" for one role, and without anything the settings open.</summary>
+    async Task ChooseThinking(string wanted)
+    {
+        var before = _options.ThinkingOf("coordinator");
+        var words = wanted.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        switch (words)
+        {
+            case []: await OpenSettings("Agents", "Thinking"); return;
+            case [var all] when Options.ThinkingLevels.Contains(all): _options.Thinking = all; break;
+            case [var role, var level] when ThinkingRoles().Contains(role) && (Options.ThinkingLevels.Contains(level) || level == "same"): _options.ThinkingPerRole[role] = level; break;
+            default: Say("For example: /think max, or /think reviewer minimum. Levels: auto, off, minimum, medium, max.", Color.Warning); return;
+        }
+        _options.Save();
+        Say($"Thinking: {string.Join(", ", ThinkingRoles().Select(r => $"{r} {_options.ThinkingOf(r)}"))}. Counts from the next task.", Color.Dim);
+        // The coordinator has one long conversation, which has to begin again for this.
+        if (_options.ThinkingOf("coordinator") == before) return;
+        if (_team!.IsIdle) await Restart(_session, "The coordinator starts again with this, and still knows the conversation."); else Say("For the coordinator it counts after /new or a restart, as work is going on now.", Color.Dim);
+    }
+
+    async Task OpenStyle(string wanted)
+    {
+        var language = _style.All().FirstOrDefault(l => l.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase) || l.Extensions.Contains("." + wanted.TrimStart('.'), StringComparer.OrdinalIgnoreCase));
+        if (wanted != "" && language == null) Say($"There is no style for \"{wanted}\". There is: {string.Join(", ", _style.All().Select(l => l.Name))}", Color.Warning);
+        else await OpenSettings("Style", language?.Title ?? "");
+    }
+
+    public void Dispose()
+    {
+        _stats?.Dispose();
+        _screen.Close();
+        _downloads.PauseAll();
+        _team?.Dispose();
+        _engine?.Dispose();
+        foreach (var server in _servers) server.Dispose();
+    }
+}

@@ -1,0 +1,122 @@
+{
+  "title": "PowerShell",
+  "extensions": [
+    ".ps1",
+    ".psm1"
+  ],
+  "options": [
+    {
+      "key": "documentation",
+      "label": "Help",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "always",
+          "rule": "Start every script with comment-based help: .SYNOPSIS, .DESCRIPTION, .PARAMETER and .EXAMPLE.",
+          "check": {
+            "file": "\\.SYNOPSIS",
+            "what": "comment-based help with .SYNOPSIS"
+          }
+        }
+      ]
+    },
+    {
+      "key": "braces",
+      "label": "Braces",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "same line",
+          "rule": "Put the opening brace on the same line.",
+          "check": {
+            "forbid": "^\\s*\\{\\s*$"
+          }
+        },
+        {
+          "name": "new line",
+          "rule": "Put the opening brace on a new line."
+        }
+      ]
+    },
+    {
+      "key": "aliases",
+      "label": "Aliases",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "never",
+          "rule": "Never use aliases such as ls, %, ? or where.",
+          "check": {
+            "forbid": "\\|\\s*(?:%|\\?|where|foreach|select|sort)\\s|^\\s*(?:ls|cp|mv|rm|cat|cd|echo)\\s"
+          }
+        }
+      ]
+    },
+    {
+      "key": "indent",
+      "label": "Indentation",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "4 spaces",
+          "rule": "Indent with 4 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "2 spaces",
+          "rule": "Indent with 2 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "tabs",
+          "rule": "Indent with tabs.",
+          "check": {
+            "forbid": "^ {2,}(?![ *])"
+          }
+        }
+      ]
+    },
+    {
+      "key": "lineLength",
+      "label": "Longest line",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "100",
+          "rule": "Keep lines at most 100 characters long.",
+          "check": {
+            "maxLine": 100
+          }
+        },
+        {
+          "name": "120",
+          "rule": "Keep lines at most 120 characters long.",
+          "check": {
+            "maxLine": 120
+          }
+        },
+        {
+          "name": "140",
+          "rule": "Keep lines at most 140 characters long.",
+          "check": {
+            "maxLine": 140
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,722 @@
+using System.Reflection;
+using AiCoding;
+using AiCoding.Agents;
+using AiCoding.Engine;
+using AiCoding.Memory;
+
+public sealed class Tests : IDisposable
+{
+    readonly string _root = Directory.CreateTempSubdirectory("aic-test").FullName;
+    public void Dispose() => Directory.Delete(_root, true);
+
+    static ChatFormat Framed(string dialect) => (ChatFormat)Activator.CreateInstance(typeof(ChatFormat).GetNestedType("Framed", BindingFlags.NonPublic)!, "", "", "", "",
+        Enum.Parse(typeof(ChatFormat).GetNestedType("Dialect", BindingFlags.NonPublic)!, dialect))!;
+    static ChatFormat Qwen => Framed("Qwen");
+    static ChatFormat Gemma => (ChatFormat)Activator.CreateInstance(typeof(ChatFormat).GetNestedType("Gemma4", BindingFlags.NonPublic)!)!;
+
+    // ---- Tool calls ----
+
+    [Fact]
+    public void Qwen_call_keeps_code_as_it_is()
+    {
+        var parsed = Qwen.Parse("I should write.\n</think>\n\nOn it.\n<tool_call>\n<function=write_file>\n<parameter=path>\na.cs\n</parameter>\n<parameter=content>\nvar a = \"<b>\\n\";\n\n  if (x < 3) { }\n</parameter>\n</function>\n</tool_call>", true);
+        Assert.Equal("On it.", parsed.Visible);
+        var call = Assert.Single(parsed.Calls);
+        Assert.Equal("a.cs", call.Arguments["path"]);
+        Assert.Equal("var a = \"<b>\\n\";\n\n  if (x < 3) { }", call.Arguments["content"]);
+    }
+
+    [Fact]
+    public void Qwen_two_calls_and_json_and_broken()
+    {
+        const string one = "<tool_call>\n<function=read_file>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>";
+        Assert.Equal(2, Qwen.Parse(one + "\n" + one, false).Calls.Count);
+        Assert.Equal("5", Qwen.Parse("<tool_call>{\"name\": \"x\", \"arguments\": {\"n\": 5}}</tool_call>", false).Calls[0].Arguments["n"]);
+        var broken = Qwen.Parse("<tool_call>\n<function=write_file>\n<parameter=content>\nabc", false);
+        Assert.Empty(broken.Calls);
+        Assert.NotNull(broken.Problem);
+    }
+
+    [Fact]
+    public void Thoughts_are_not_shown()
+    {
+        Assert.True(Qwen.IsThinking("hm", true));
+        Assert.False(Qwen.IsThinking("hm\n</think>\n\nHello", true));
+        Assert.Equal("Hello", Qwen.Parse("hm <tool_call>\n</think>\n\nHello", true).Visible);
+        Assert.Equal("Hello", Gemma.Parse("<|channel>thought\nhm\n<channel|>Hello", true).Visible);
+        Assert.True(Gemma.IsThinking("<|channel>thought\nhm", true));
+    }
+
+    [Fact]
+    public void Gemma_call_with_braces_and_quotes_in_code()
+    {
+        var parsed = Gemma.Parse("<|tool_call>call:write_file{content:<|\"|>class A { string b = \"x, y: {z}\"; }<|\"|>,path:<|\"|>A.cs<|\"|>}<tool_call|>", true);
+        var call = Assert.Single(parsed.Calls);
+        Assert.Equal("class A { string b = \"x, y: {z}\"; }", call.Arguments["content"]);
+        Assert.Equal("A.cs", call.Arguments["path"]);
+        Assert.Equal("12", Gemma.Parse("<|tool_call>call:read_file{path:<|\"|>a<|\"|>,start_line:12}<tool_call|>", true).Calls[0].Arguments["start_line"]);
+    }
+
+    [Fact]
+    public void MiniCpm_calls_with_and_without_cdata()
+    {
+        var parsed = Framed("MiniCpm").Parse("ok\n</think>\n\nOn it.\n<function name=\"write_file\"><param name=\"path\">a.cs</param><param name=\"content\"><![CDATA[\nif (a < b && c) { \"</param>\" }\n  x();\n]]></param></function>\n<function name=\"search\"><param name=\"pattern\">a &lt; b</param></function><function name=\"list_files\"></function>", true);
+        Assert.Equal("On it.", parsed.Visible);
+        Assert.Equal(3, parsed.Calls.Count);
+        Assert.Equal("if (a < b && c) { \"</param>\" }\n  x();", parsed.Calls[0].Arguments["content"]);
+        Assert.Equal("a < b", parsed.Calls[1].Arguments["pattern"]);
+        Assert.NotNull(Framed("MiniCpm").Parse("<function name=\"write_file\"><param name=\"content\"><![CDATA[abc", false).Problem);
+    }
+
+    [Fact]
+    public void Lists_become_lines()
+    {
+        var call = Gemma.Parse("<|tool_call>call:update_plan{steps:[<|\"|>[ ] Do A, then {B}<|\"|>,<|\"|>[x] C<|\"|>],n:3}<tool_call|>", true).Calls.Single();
+        Assert.Equal("[ ] Do A, then {B}\n[x] C", call.Arguments["steps"]);
+        Assert.Equal("3", call.Arguments["n"]);
+        Assert.Equal("[ ] a\n[x] b", new ToolArguments(new() { ["s"] = "[\"[ ] a\", \"[x] b\"]" }).Lines("s"));
+        Assert.Equal("[ ] a\n[x] b", new ToolArguments(new() { ["s"] = "[ ] a\n[x] b" }).Lines("s"));
+    }
+
+    // ---- Editing ----
+
+    [Fact]
+    public void Replace_exact_ambiguous_indented_and_missing()
+    {
+        Assert.Equal("a\nX\nc", Toolbox.Replace("a\nb\nc", "b", "X", false));
+        Assert.Throws<ToolException>(() => Toolbox.Replace("b b", "b", "X", false));
+        Assert.Equal("X X", Toolbox.Replace("b b", "b", "X", true));
+        Assert.Equal("{\n    if (a)\n        c();\n}", Toolbox.Replace("{\n    if (a)\n        b();\n}", "if (a)\n    b();", "if (a)\n    c();", false));
+        Assert.Contains("near line 2", Assert.Throws<ToolException>(() => Toolbox.Replace("a\n  int total = 5; // x\nc", "int total = 5;\nnope", "y", false)).Message);
+    }
+
+    [Fact]
+    public void Files_protect_the_work_of_others_and_can_be_undone()
+    {
+        var workspace = new Workspace(_root);
+        var path = Path.Combine(_root, "a.cs");
+        File.WriteAllText(path, "one\r\ntwo\r\n");
+        var (first, second) = (new FileSession(workspace), new FileSession(workspace));
+        Assert.Throws<ToolException>(() => first.Write(path, "blind"));
+        first.Read(path); second.Read(path);
+        first.Write(path, "one\nTWO\n");
+        Assert.Equal("one\r\nTWO\r\n", File.ReadAllText(path));
+        Assert.Throws<ToolException>(() => second.Write(path, "lost"));
+        var added = Path.Combine(_root, "sub", "b.txt");
+        first.Write(added, "new");
+        Assert.Equal(2, first.Swap(undo: true).Restored.Count);
+        Assert.Equal("one\r\ntwo\r\n", File.ReadAllText(path));
+        Assert.False(File.Exists(added));
+        first.Swap(undo: false);
+        Assert.Equal("new", File.ReadAllText(added));
+        File.WriteAllText(added, "changed by the user");
+        Assert.Contains("sub/b.txt", first.Swap(undo: true).Skipped);
+    }
+
+    [Theory]
+    [InlineData("..\\x.txt")]
+    [InlineData("C:\\Windows\\win.ini")]
+    [InlineData("sub/../../x")]
+    [InlineData("\\\\server\\share\\x")]
+    public void Nothing_outside_the_project(string path) => Assert.Throws<ToolException>(() => new Workspace(_root).Resolve(path));
+
+    [Fact]
+    public void A_folder_with_the_same_beginning_is_outside() => Assert.Throws<ToolException>(() => new Workspace(_root).Resolve(_root + "-other\\x"));
+
+    [Fact]
+    public void Git_and_own_data_cannot_be_written()
+    {
+        Assert.Throws<ToolException>(() => new Workspace(_root).Resolve(".git/hooks/pre-commit", true));
+        Assert.Throws<ToolException>(() => new Workspace(_root).Resolve("src/../.GIT/config", true));
+    }
+
+    [Fact]
+    public void Globs()
+    {
+        foreach (var f in (string[])["a.cs", "src/b.cs", "src/deep/c.cs", "src/d.php", "node_modules/e.cs"])
+        {
+            var full = Path.Combine(_root, f);
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllText(full, "");
+        }
+        var workspace = new Workspace(_root);
+        int Count(string glob) => workspace.Files(glob).Count();
+        Assert.Equal(3, Count("*.cs"));
+        Assert.Equal(3, Count("**/*.cs"));
+        Assert.Equal(1, Count("src/*.cs"));
+        Assert.Equal(2, Count("src/**/*.cs"));
+        Assert.Equal(3, Count("src"));
+        Assert.Equal(4, Count("*.{cs,php}"));
+    }
+
+    // ---- Permissions ----
+
+    [Theory]
+    [InlineData("dotnet build", false)]
+    [InlineData("git status", false)]
+    [InlineData("dotnet test --filter A | findstr /C:\"Passed\"", false)]
+    [InlineData("dotnet build 2>&1 | Select-String error | Select-Object -First 5", false)]
+    [InlineData("dotnet build | Select-Object { del x }", true)]
+    [InlineData("dotnet build | Out-File x", true)]
+    [InlineData("del x | findstr a", true)]
+    [InlineData("dotnet build; Remove-Item x", true)]
+    [InlineData("git diff --output=x", true)]
+    [InlineData("dotnet build $(whoami)", true)]
+    [InlineData("dotnet buildx", true)]
+    [InlineData("Remove-Item -Recurse .", true)]
+    [InlineData("git status\nwhoami", true)]
+    public async Task Only_harmless_commands_go_without_asking(string command, bool asks)
+    {
+        var asked = false;
+        await new Permissions(new Options(), (_, _) => { asked = true; return Task.FromResult(Answer.Yes); }).Demand("t", "command", command, default);
+        Assert.Equal(asks, asked);
+    }
+
+    [Fact]
+    public async Task Refused_plan_and_always()
+    {
+        var count = 0;
+        var permissions = new Permissions(new Options(), (_, _) => { count++; return Task.FromResult(Answer.Always); }) { Mode = Mode.Auto };
+        await Assert.ThrowsAsync<ToolException>(() => permissions.Demand("t", "command", "git  PUSH origin", default));
+        await permissions.Demand("t", "command", "npm install x", default);
+        Assert.Equal(0, count);
+        permissions.Mode = Mode.Plan;
+        await Assert.ThrowsAsync<ToolException>(() => permissions.Demand("t", "command", "npm install x", default));
+        await Assert.ThrowsAsync<ToolException>(() => permissions.Demand("t", "edit", "a.cs", default));
+        permissions.Mode = Mode.Build;
+        await permissions.Demand("t", "command", "npm install x", default);
+        await permissions.Demand("t", "command", "npm install y", default);
+        Assert.Equal(1, count);
+        await permissions.Demand("t", "command", "npm install y; del z", default);
+        Assert.Equal(2, count);
+    }
+
+    // ---- Commands ----
+
+    [Fact]
+    public async Task Shell_output_exit_codes_and_unicode()
+    {
+        Assert.Equal((0, "blåbær €\n"), await Shell.Run("Write-Output 'blåbær €'", _root, 30, default));
+        Assert.Equal(3, (await Shell.Run("cmd /c exit 3", _root, 30, default)).ExitCode);
+        Assert.NotEqual(0, (await Shell.Run("Get-Item nope.txt", _root, 30, default)).ExitCode);
+        Assert.NotEqual(0, (await Shell.Run("throw 'x'", _root, 30, default)).ExitCode);
+    }
+
+    [Fact]
+    public async Task Shell_ends_everything_it_started()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var (code, output) = await Shell.Run("$p = Start-Process ping -ArgumentList '-n 60 127.0.0.1' -NoNewWindow -PassThru; $p.Id; ping -n 60 127.0.0.1", _root, 5, default);
+        Assert.Equal(-1, code);
+        Assert.InRange(clock.Elapsed.TotalSeconds, 4, 15);
+        var id = int.Parse(output.Split('\n').First(l => int.TryParse(l, out _)));
+        await Task.Delay(500);
+        Assert.Throws<ArgumentException>(() => System.Diagnostics.Process.GetProcessById(id));
+    }
+
+    // ---- Best practices and memory ----
+
+    [Fact]
+    public void Practices_match_the_task()
+    {
+        var library = new Library(new Workspace(_root));
+        string Names(string task) => string.Join(",", library.PracticesIn(task).Select(p => p.Name));
+        Assert.Equal("csharp,general", Names("Add a class to the C# project"));
+        Assert.Equal("general,php,sql", Names("Fix the query in users.php"));
+        Assert.Equal("css,general", Names("Make style.css responsive"));
+        Assert.Equal("general,python", Names("write a python tool"));
+        Assert.Contains("php", library.PracticesFor("a/b.PHP").Select(p => p.Name));
+    }
+
+    [Fact]
+    public void Project_memory_adds_replaces_and_forgets()
+    {
+        // Only the project part: the user's own preferences are real data.
+        var memory = new LongTermMemory(new Workspace(_root));
+        var others = memory.All.Count;
+        Assert.True(memory.Add("Use tabs here zz1", true));
+        Assert.False(memory.Add("use TABS here zz1", true));
+        Assert.True(memory.Add("Use spaces here zz1", true, replaces: others + 1));
+        Assert.Equal("Use spaces here zz1", memory.All[^1].Text);
+        Assert.NotNull(memory.Forget(others + 1));
+        Assert.Equal(others, memory.All.Count);
+    }
+
+    // ---- Checks after a change, and MCP ----
+
+    Toolbox Box(FileSession files) => new(files, new Permissions(new Options(), (_, _) => Task.FromResult(Answer.Yes)), new Options(), new Library(files.Workspace), new LongTermMemory(files.Workspace), new StyleGuide(files.Workspace, withUser: false), new Git(files.Workspace), new Changelog(files.Workspace, new Options()), null, "t", _ => { });
+
+    [Theory]
+    [InlineData("a.py", "def f(:\n  pass", "x = 1")]
+    [InlineData("a.js", "function (", "const x = 1;")]
+    [InlineData("a.ps1", "if ($x { 1 }", "if ($x) { 1 }")]
+    [InlineData("a.json", "{ \"a\": }", "{ \"a\": 1 }")]
+    [InlineData("a.csproj", "<Project><A></Project>", "<Project><A /></Project>")]
+    public async Task Mistakes_are_sent_back_at_once(string name, string wrong, string right)
+    {
+        var write = Box(new FileSession(new Workspace(_root))).Working().First(t => t.Info.Name == "write_file");
+        Assert.Contains("mistake", await write.Run(new(new() { ["path"] = name, ["content"] = wrong }), default));
+        Assert.DoesNotContain("mistake", await write.Run(new(new() { ["path"] = name, ["content"] = right }), default));
+        Assert.Single(Directory.GetFileSystemEntries(_root));
+    }
+
+    [Fact]
+    public async Task Mcp_server_offers_and_runs_tools()
+    {
+        var script = Path.Combine(_root, "server.ps1");
+        File.WriteAllText(script, """
+            while ($null -ne ($line = [Console]::In.ReadLine())) {
+              $m = $line | ConvertFrom-Json
+              if ($null -eq $m.id) { continue }
+              $r = switch ($m.method) {
+                'initialize' { @{ protocolVersion = '2025-06-18'; capabilities = @{ tools = @{} }; serverInfo = @{ name = 's'; version = '1' } } }
+                'tools/list' { @{ tools = @(@{ name = 'add'; description = 'Adds'; inputSchema = @{ type = 'object'; properties = @{ a = @{ type = 'integer' }; b = @{ type = 'integer' } }; required = @('a', 'b') } }) } }
+                'tools/call' { @{ content = @(@{ type = 'text'; text = "sum $($m.params.arguments.a + $m.params.arguments.b)" }) } }
+              }
+              [Console]::Out.WriteLine((@{ jsonrpc = '2.0'; id = $m.id; result = $r } | ConvertTo-Json -Depth 9 -Compress))
+            }
+            """);
+        using var server = await McpConnection.Open("calc", new() { Command = "powershell", Arguments = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script] }, _root, default);
+        var tool = Assert.Single(server.Tools);
+        Assert.Equal("calc_add", tool.Name);
+        Assert.Equal("sum 5", await server.Call(tool, new Dictionary<string, string> { ["a"] = "2", ["b"] = "3" }, default));
+    }
+
+    [Fact]
+    public async Task Unwanted_words_are_found_by_the_program()
+    {
+        var workspace = new Workspace(_root);
+        new LongTermMemory(workspace).Add("Write the type out. [avoid `zar` in .cs]", true);
+        File.WriteAllText(Path.Combine(_root, "old.cs"), "zar before = 1;\nint x;\n");
+        var tools = Box(new FileSession(workspace));
+        var (write, read) = (tools.Working().First(t => t.Info.Name == "write_file"), tools.Reading().First(t => t.Info.Name == "read_file"));
+        var answer = await write.Run(new(new() { ["path"] = "a.cs", ["content"] = "zar a = 1;\nint zarb; // zar\nstring s = \"zar\";\nforeach (zar i in b) { }" }), default);
+        Assert.Contains("1|zar a", answer);
+        Assert.Contains("4|foreach", answer);
+        Assert.DoesNotContain("2|", answer);
+        Assert.DoesNotContain("3|", answer);
+        Assert.NotEqual("", tools.Unwanted());
+        await read.Run(new(new() { ["path"] = "old.cs" }), default);
+        Assert.DoesNotContain("zar", await write.Run(new(new() { ["path"] = "old.cs", ["content"] = "zar before = 1;\nint y;\n" }), default));   // was already there
+        Assert.DoesNotContain("zar", await write.Run(new(new() { ["path"] = "a.js", ["content"] = "zar(1);" }), default));
+    }
+
+    [Fact]
+    public async Task Plan_has_steps_and_open_ones_are_known()
+    {
+        var tools = Box(new FileSession(new Workspace(_root)));
+        var plan = tools.Working().First(t => t.Info.Name == "update_plan");
+        await plan.Run(new(new() { ["steps"] = "[x] Read\n1. [~] Change it\n- [ ] Test" }), default);
+        Assert.Equal(3, tools.Plan.Count);
+        Assert.Equal("2. Change it\n3. Test", tools.OpenSteps);
+        await Assert.ThrowsAsync<ToolException>(() => plan.Run(new(new() { ["steps"] = "do it" }), default));
+        await plan.Run(new(new() { ["steps"] = "[x] Read a[0]. [ ] Write it. 3. [ ] Test" }), default);
+        Assert.Equal("2. Write it.\n3. Test", tools.OpenSteps);
+    }
+
+    // ---- Style ----
+
+    string Violations(string language, string option, string choice, string file, string text)
+    {
+        var workspace = new Workspace(_root);
+        var guide = new StyleGuide(workspace, withUser: false);
+        var l = guide.All().Single(x => x.Name == language);
+        guide.Set(l, l.Options.Single(o => o.Key == option), choice, here: true);
+        Assert.Contains(l.Options.Single(o => o.Key == option).Choices.Single(c => c.Name == choice).Rule, new StyleGuide(workspace, withUser: false).Rules(language));
+        var path = Path.Combine(_root, file);
+        File.WriteAllText(path, text);
+        return guide.Check(path, file, Enumerable.Range(1, text.Split('\n').Length).ToHashSet());
+    }
+
+    [Theory]
+    [InlineData("csharp", "documentation", "public", "a.cs", "public class A\n{\n    /// <summary>x</summary>\n    [Obsolete]\n    public int B(int c) => c;\n    private int d;\n    public override string ToString() => \"\";\n}", "1")]
+    [InlineData("csharp", "documentation", "everything", "a.cs", "/// <summary>x</summary>\npublic class A\n{\n    private int d;\n    void F()\n    {\n        int x = 1;\n    }\n}", "4")]
+    [InlineData("csharp", "var", "always the type", "a.cs", "var a = 1;\nint variable = 2; // var b\nforeach (var x in y) { }\nvar (p, q) = z;", "1,3,4")]
+    [InlineData("csharp", "braces", "always", "a.cs", "if (a) b();\nif (a)\n{\n    b();\n}\nif (a) { b(); }\nwhile (x) y();", "1,7")]
+    [InlineData("csharp", "namespaces", "one line", "a.cs", "namespace A\n{\n}", "1")]
+    [InlineData("csharp", "indent", "4 spaces", "a.cs", "class A\n{\n\tint a;\n    int b;\n}", "3")]
+    [InlineData("php", "strict", "always", "a.php", "<?php\necho 1;", "1")]
+    [InlineData("php", "documentation", "public", "a.php", "<?php\nfinal class A\n{\n    /** x */\n    public function b(): void {}\n    private function c(): void {}\n    public function d(): void {}\n}", "2,7")]
+    [InlineData("python", "documentation", "public", "a.py", "def a(\n    x,\n):\n    \"\"\"X.\"\"\"\n\ndef b():\n    pass\n\ndef _c():\n    pass", "6")]
+    [InlineData("python", "types", "always", "a.py", "def a(x: int) -> int:\n    return x\ndef b(x):\n    return x", "3")]
+    [InlineData("javascript", "semicolons", "always", "a.js", "const a = 1;\nconst b = 2\nfoo(a, {\n  x: 1,\n});\nif (a) {\n}", "2")]
+    [InlineData("javascript", "var", "const and let", "a.ts", "var a = 1;\nlet b = 2;", "1")]
+    [InlineData("css", "variables", "for all colours", "a.css", ":root {\n  --a: #fff;\n}\n#fab {\n  color: #fff;\n  background: var(--a);\n}", "5")]
+    [InlineData("sql", "keywords", "UPPERCASE", "a.sql", "select a\nFROM b\nwhere c = 1;", "1,3")]
+    [InlineData("powershell", "aliases", "never", "a.ps1", "Get-ChildItem | % { $_ }\nGet-ChildItem | ForEach-Object { $_ }", "1")]
+    public void Style_finds_exactly_the_wrong_lines(string language, string option, string choice, string file, string text, string lines)
+    {
+        var found = System.Text.RegularExpressions.Regex.Matches(Violations(language, option, choice, file, text), @"^(\d+)\|", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value);
+        Assert.Equal(lines, string.Join(",", found));
+    }
+
+    [Fact]
+    public void Every_style_file_is_valid()
+    {
+        var workspace = new Workspace(_root);
+        var guide = new StyleGuide(workspace, withUser: false);
+        Assert.True(guide.All().Count >= 9);
+        File.WriteAllText(Path.Combine(_root, "x.txt"), "a");
+        foreach (var l in guide.All())
+        {
+            Assert.NotNull(new Library(workspace).Find("practices", l.Name));   // the rules travel with the best practices
+            foreach (var o in l.Options) { Assert.True(o.Choices.Count > 1); foreach (var c in o.Choices.Skip(1)) { Assert.NotEqual("", c.Rule); c.Check?.Validate(); } }
+        }
+    }
+
+    [Fact]
+    public async Task Temporary_files_disappear_and_do_not_count()
+    {
+        File.WriteAllText(Path.Combine(_root, "mine.js"), "1;");
+        var files = new FileSession(new Workspace(_root));
+        var (read, write) = (Box(files).Reading().First(t => t.Info.Name == "read_file"), Box(files).Working().First(t => t.Info.Name == "write_file"));
+        await write.Run(new(new() { ["path"] = "try.js", ["content"] = "1;", ["temporary"] = "true" }), default);
+        await read.Run(new(new() { ["path"] = "mine.js" }), default);
+        await write.Run(new(new() { ["path"] = "mine.js", ["content"] = "2;", ["temporary"] = "true" }), default);   // existed before, so it is never removed
+        Assert.Equal(["mine.js"], files.Changed);
+        Assert.Single(files.CleanUp());
+        Assert.False(File.Exists(Path.Combine(_root, "try.js")));
+        Assert.True(File.Exists(Path.Combine(_root, "mine.js")));
+        Assert.Empty(files.Swap(undo: true).Skipped);
+    }
+
+    // ---- Git ----
+
+    async Task GitCommand(string command) => Assert.Equal(0, (await Shell.Run($"git -c user.name=t -c user.email=t@example.com {command}", _root, 30, default)).ExitCode);
+
+    [Fact]
+    public async Task Git_commits_only_the_files_of_the_work()
+    {
+        var git = new Git(new Workspace(_root));
+        Assert.False(git.IsRepository);
+        await GitCommand("init -b main");
+        await GitCommand("config user.name t"); await GitCommand("config user.email t@example.com");
+        foreach (var f in (string[])["a.txt", "b.txt"]) File.WriteAllText(Path.Combine(_root, f), "1\n");
+        await GitCommand("add ."); await GitCommand("commit -m first");
+        File.WriteAllText(Path.Combine(_root, "a.txt"), "2\n");
+        File.WriteAllText(Path.Combine(_root, "b.txt"), "mine\n");
+        await GitCommand("add b.txt");                                             // staged by the user
+        File.WriteAllText(Path.Combine(_root, "né w.txt"), "new\n");
+        Assert.Equal(["a.txt", "b.txt", "né w.txt"], (await git.Uncommitted()).Order());
+        Assert.Contains("branch main, 3 files", await git.Summary());
+        Assert.Contains("+2", await git.Look("diff", "a.txt"));
+        await Assert.ThrowsAsync<ToolException>(() => git.Look("diff", "--output=x"));
+        await Assert.ThrowsAsync<ToolException>(() => git.Look("push", null));
+        Assert.EndsWith("Second; one", await git.Commit(["a.txt", "né w.txt"], "Second; one"));
+        Assert.Equal(["b.txt"], await git.Uncommitted());
+        Assert.StartsWith("M  b.txt", (await Shell.Run("git status --short", _root, 30, default)).Output);   // still staged
+        foreach (var f in Directory.GetFiles(_root, "*", SearchOption.AllDirectories)) File.SetAttributes(f, FileAttributes.Normal);   // git makes its files read-only
+    }
+
+    [Fact]
+    public async Task Endless_output_is_stopped()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var (code, output) = await Shell.Run("cmd /c \"for /L %i in (0,0,1) do @echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"", _root, 60, default);
+        Assert.Equal(-1, code);
+        Assert.Contains("without end", output);
+        Assert.True(clock.Elapsed.TotalSeconds < 40);
+    }
+
+    [Fact]
+    public void Transcript_shows_both_families_the_same_way()
+    {
+        var qwen = AiCoding.Ui.Transcript.Read("\n── asked ──\nDo it\n\n── model ──\n<think>\nhm\n</think>\n\nOk.\n<tool_call>\n<function=write_file>\n<parameter=path>\na.cs\n</parameter>\n<parameter=content>\nint a;");
+        var gemma = AiCoding.Ui.Transcript.Read("\n── asked ──\nDo it\n\n── model ──\n<|channel>thought\nhm\n<channel|>Ok.\n<|tool_call>call:write_file{path:<|\"|>a.cs<|\"|>,content:<|\"|>int a;");
+        var miniCpm = AiCoding.Ui.Transcript.Read("\n── asked ──\nDo it\n\n── model ──\n<think>\nhm\n</think>\n\nOk.\n<function name=\"write_file\"><param name=\"path\">a.cs</param><param name=\"content\"><![CDATA[int a;");
+        foreach (var lines in new[] { qwen, gemma, miniCpm })
+        {
+            var shown = lines.Where(l => l.Text.Trim() != "").Select(l => $"{l.Kind}:{l.Text.Trim()}").ToList();
+            Assert.Equal(["Asked:» Do it", "Thought:hm", "Text:Ok.", "Call:▶ write file", "Call:path:", "Code:a.cs", "Code:int a;"], shown);
+        }
+    }
+
+    [Fact]
+    public void Thinking_per_role_goes_before_the_general_setting()
+    {
+        var o = new Options { Thinking = "auto", ThinkingPerRole = new() { ["reviewer"] = "max", ["coder"] = "same" } };
+        Assert.Equal(500, o.ThinkingBudget("coder", "minimum"));
+        Assert.Equal(3000, o.ThinkingBudget("coder", null));
+        Assert.Equal(10000, o.ThinkingBudget("reviewer", "minimum"));
+        Assert.Equal(0, o.ThinkingBudget("coordinator", null));
+        o.Thinking = "off";
+        Assert.Equal(0, o.ThinkingBudget("coder", "max"));
+        Assert.Equal(0, o.ThinkingBudget("my own role", "max"));
+        o.ThinkingPerRole["coordinator"] = "medium";
+        Assert.Equal(3000, o.ThinkingBudget("coordinator", null));
+    }
+
+    const string Mixed = "Three tasks: 1) make contact.php safe, with name and email, no database, just a thank you. 2) give css/site.css a dark mode with variables. 3) add a Slug class. From now on always use file-scoped namespaces in C#. Oh and I hate var!";
+
+    [Theory]
+    [InlineData("always use file-scoped namespaces in C#", true)]
+    [InlineData("I hate var", true)]
+    [InlineData("no database, just a thank you", false)]
+    [InlineData("with name and email", false)]
+    [InlineData("give css/site.css a dark mode with variables", false)]
+    [InlineData("never use tabs", false)]
+    public void Only_lasting_wishes_are_remembered(string quote, bool lasting) => Assert.Equal(lasting, NoteTaker.IsLasting(quote, Mixed));
+
+    [Theory]
+    [InlineData("## Plan\n1. Do it", true)]
+    [InlineData("Please confirm this and I'll start.", true)]
+    [InlineData("Shall I begin?", true)]
+    [InlineData("A record is a class with value equality.", false)]
+    [InlineData("The page is built in contact.php, and the style comes from css/site.css.", false)]
+    public void Announcing_is_not_doing(string answer, bool announces) => Assert.Equal(announces, Team.OnlyAnnounces(answer));
+
+    // ---- Changelog ----
+
+    string Log => File.ReadAllText(Path.Combine(_root, "CHANGELOG.md"));
+
+    [Fact]
+    public void Changelog_keeps_its_form()
+    {
+        var log = new Changelog(new Workspace(_root), new Options { Changelog = "keep" });
+        log.Add("fixed", "the total is right again");
+        var added = log.Add("Added", "- Dark mode");
+        log.Add("Added", "Contact form.");
+        log.Add("Added", "Contact form.");   // twice the same is once
+        Assert.EndsWith("## [Unreleased]\n\n### Added\n- Dark mode.\n- Contact form.\n\n### Fixed\n- The total is right again.\n", Log);
+        Assert.StartsWith("# Changelog\n\nAll notable", Log);
+        Assert.True(log.Release("1.0.0"));
+        Assert.False(log.Release("1.0.1"));
+        log.Add("Changed", "Faster start");
+        Assert.Contains($"## [Unreleased]\n\n### Changed\n- Faster start.\n\n## [1.0.0] - {DateTime.Now:yyyy-MM-dd}\n\n### Added\n- Dark mode.", Log);
+        log.Remove([added]);
+        Assert.Contains("### Added\n- Contact form.\n\n### Fixed", Log);
+        Assert.Throws<ToolException>(() => log.Add("Nonsense", "something else"));
+    }
+
+    [Fact]
+    public void Changelog_respects_an_existing_file()
+    {
+        File.WriteAllText(Path.Combine(_root, "CHANGELOG.md"), "# History\r\n\r\nMy own words.\r\n\r\n## 0.9\r\n\r\n- First version\r\n");
+        var log = new Changelog(new Workspace(_root), new Options { Changelog = "keep" });
+        var entry = log.Add("Fixed", "Login works");
+        Assert.Equal("# History\r\n\r\nMy own words.\r\n\r\n## [Unreleased]\r\n\r\n### Fixed\r\n- Login works.\r\n\r\n## 0.9\r\n\r\n- First version\r\n", Log);
+        log.Remove([entry]);
+        Assert.DoesNotContain("Fixed", Log);
+        Assert.Contains("## 0.9\r\n\r\n- First version", Log);
+    }
+
+    [Fact]
+    public void Changelog_by_date_and_from_many_at_once()
+    {
+        var log = new Changelog(new Workspace(_root), new Options { Changelog = "dated" });
+        Parallel.For(0, 20, i => log.Add("Added", $"Change number {i}"));
+        Assert.StartsWith($"# Changelog\n\n## {DateTime.Now:yyyy-MM-dd}\n\n- **Added**: Change number ", Log);
+        Assert.Equal(20, System.Text.RegularExpressions.Regex.Count(Log, @"^- \*\*Added", System.Text.RegularExpressions.RegexOptions.Multiline));
+        Assert.True(Changelog.IsNeeded(["a.md", "b.cs"]));
+        Assert.False(Changelog.IsNeeded(["AGENTS.md", "README.md"]));
+    }
+
+    [Fact]
+    public void Every_option_has_a_place_in_the_settings()
+    {
+        var (workspace, options) = (new Workspace(_root), new Options { ModelFolders = [_root] });
+        var tabs = new SettingsTabs(options, new Models(options), new StyleGuide(workspace, withUser: false), new LongTermMemory(workspace, withUser: false), new Library(workspace), () => { });
+        var built = tabs.Build();
+        Assert.Equal(typeof(Options).GetProperties(BindingFlags.Public | BindingFlags.Instance).Select(p => p.Name).Order(), tabs.Covered.Order());
+        foreach (var setting in built.SelectMany(t => t.Groups).SelectMany(g => g.Settings))
+        {
+            Assert.NotEqual("", setting.Description);
+            // What is chosen has to be one of the choices, or the list would point at the wrong one.
+            if (setting.Choices != null && setting.Label != "Model") Assert.Contains(setting.Value(), setting.Choices.Select(c => c.Name));
+        }
+    }
+
+    // ---- Sessions ----
+
+    [Fact]
+    public void Sessions_belong_to_their_folder_and_survive()
+    {
+        var options = new Options { SessionFolder = Path.Combine(_root, "store") };
+        SessionStore Open(string folder) => new(new Workspace(Directory.CreateDirectory(Path.Combine(_root, folder)).FullName), options);
+        var (a, b) = (Open("one/app"), Open("two/app"));
+        Assert.NotEqual(a.Folder, b.Folder);                       // same name, another place
+        Assert.Equal(a.Folder, Open("ONE/app").Folder);            // Windows does not care about capitals
+        var session = a.Start();
+        Assert.Empty(a.All());                                     // nothing said, nothing kept
+        session.Log("User", "Lav en blåbær-side\nmed \"to\" linjer");
+        session.Log("Assistant", "Done.");
+        b.Start().Log("User", "Other");
+        var again = Assert.Single(Open("one/app").All());
+        Assert.Equal(("Lav en blåbær-side med \"to\" linjer", 2), again.Summary());
+        Assert.Contains("### Assistant\nDone.", again.Recall());
+        Assert.Equal(2, a.Everywhere().Count);
+        // A half line, from a PC that stopped, does no harm.
+        var file = Directory.GetFiles(a.Folder, "*.jsonl", SearchOption.AllDirectories).Single();
+        File.AppendAllText(file, "{\"at\":\"2026");
+        Assert.Equal(2, again.Entries.Count);
+        Assert.StartsWith("{\"folder\":", File.ReadLines(file).First());
+    }
+
+    [Fact]
+    public void Typed_text_comes_back_in_order_without_doubles()
+    {
+        var store = new SessionStore(new Workspace(_root), new Options { SessionFolder = Path.Combine(_root, "store") });
+        Assert.Empty(store.History());
+        foreach (var t in (string[])["one", "two\nlines", "one", "/help"]) store.Remember(t);
+        Assert.Equal(["two\nlines", "one", "/help"], store.History());
+    }
+
+    [Fact]
+    public void Old_conversations_are_taken_along()
+    {
+        var old = Directory.CreateDirectory(Path.Combine(_root, ".aicoding", "sessions")).FullName;
+        File.WriteAllText(Path.Combine(old, "2026-12-27 17.26.01.md"), "### User\nMake a clock\n\n### Task 1 (coder)\nClock\n\n### Assistant\nIt is there.\n### Not a message\n\n");
+        var options = new Options { SessionFolder = Path.Combine(_root, "store") };
+        _ = new SessionStore(new Workspace(_root), options);
+        var session = Assert.Single(new SessionStore(new Workspace(_root), options).All());
+        Assert.Equal(["User", "Task 1 (coder)", "Assistant"], session.Entries.Select(e => e.Who));
+        Assert.EndsWith("### Not a message", session.Entries[2].Text);
+    }
+
+    [Fact]
+    public void A_long_conversation_keeps_its_latest_part()
+    {
+        var session = new SessionStore(new Workspace(_root), new Options { SessionFolder = Path.Combine(_root, "store") }).Start();
+        for (var i = 0; i < 50; i++) session.Log("User", $"message {i} {new string('x', 200)}");
+        var recall = session.Recall(3000);
+        Assert.StartsWith("(the oldest part is left out)", recall);
+        Assert.Contains("message 49", recall);
+        Assert.DoesNotContain("message 10 ", recall);
+    }
+
+    // ---- Models ----
+
+    static byte[] FakeModel(params (string Key, object Value)[] values)
+    {
+        var stream = new MemoryStream();
+        using var w = new BinaryWriter(stream);
+        void Text(string t) { var b = System.Text.Encoding.UTF8.GetBytes(t); w.Write((ulong)b.Length); w.Write(b); }
+        w.Write(0x46554747u); w.Write(3u); w.Write(0ul); w.Write((ulong)values.Length);
+        foreach (var (key, value) in values)
+        {
+            Text(key);
+            switch (value)
+            {
+                case string t: w.Write(8u); Text(t); break;
+                case int n: w.Write(4u); w.Write((uint)n); break;
+                case int[] list: w.Write(9u); w.Write(5u); w.Write((ulong)list.Length); foreach (var n in list) w.Write(n); break;
+                case bool[] list: w.Write(9u); w.Write(7u); w.Write((ulong)list.Length); foreach (var b in list) w.Write(b); break;
+            }
+        }
+        return stream.ToArray();
+    }
+
+    // The shapes of real models, with the graphics memory that was measured with each of them.
+    [Theory]
+    [InlineData("minicpm", 7.46, 11.3)]
+    [InlineData("qwen9", 5.29, 10.1)]
+    [InlineData("gemma", 6.50, 10.5)]
+    public void Estimated_memory_is_close_to_what_was_measured(string kind, double sizeGb, double measured)
+    {
+        var values = kind switch
+        {
+            "minicpm" => new (string, object)[] { ("general.architecture", "m"), ("m.block_count", 28), ("m.context_length", 524288), ("m.embedding_length", 2048), ("m.attention.head_count", 32), ("m.attention.head_count_kv", 2), ("m.attention.key_length", 128), ("m.attention.value_length", 128) },
+            "qwen9" => [("general.architecture", "q"), ("q.block_count", 32), ("q.context_length", 262144), ("q.attention.head_count", 16), ("q.attention.head_count_kv", 4), ("q.attention.key_length", 256), ("q.attention.value_length", 256), ("q.full_attention_interval", 4)],
+            _ => [("general.architecture", "g"), ("g.block_count", 48), ("g.context_length", 262144), ("g.attention.head_count", 16), ("g.attention.head_count_kv", Enumerable.Range(1, 48).Select(i => i % 6 == 0 ? 1 : 8).ToArray()), ("g.attention.key_length", 512), ("g.attention.value_length", 512),
+                ("g.attention.sliding_window", 1024), ("g.attention.sliding_window_pattern", Enumerable.Range(1, 48).Select(i => i % 6 != 0).ToArray()), ("g.attention.key_length_swa", 256), ("g.attention.value_length_swa", 256)],
+        };
+        var model = Gguf.Read(new MemoryStream(FakeModel(values)))!;
+        Assert.InRange(model.Memory((long)(sizeGb * (1 << 30)), new Options()), measured - 0.6, measured + 0.6);
+    }
+
+    [Fact]
+    public void Broken_or_other_files_are_not_models()
+    {
+        Assert.Null(Gguf.Read(new MemoryStream([1, 2, 3])));
+        Assert.Null(Gguf.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("<html>not here</html>"))));
+        var whole = FakeModel(("general.architecture", "abc"), ("abc.context_length", 4096), ("abc.block_count", 2));
+        Assert.Equal(4096, Gguf.Read(new MemoryStream(whole[..^6]))!.Context);   // cut off in the middle
+        Assert.True(Gguf.IsSupported("qwen35"));
+        Assert.False(Gguf.IsSupported("nonsense-model"));
+    }
+
+    [Theory]
+    [InlineData("a/Model-Q4_K_M.gguf", true)]
+    [InlineData("mmproj-Model.gguf", false)]
+    [InlineData("Model-00002-of-00003.gguf", false)]
+    [InlineData("README.md", false)]
+    public void Only_real_models_are_listed(string file, bool isModel) => Assert.Equal(isModel, Models.IsModel(file));
+
+    // ---- This PC ----
+
+    [Theory]
+    [InlineData(500, 1000, "Good")]
+    [InlineData(30, 1000, "Busy")]
+    [InlineData(10, 1000, "Critical")]
+    [InlineData(20, 60, "Good")]      // a small disk may have less
+    [InlineData(4, 60, "Critical")]
+    public void Disks_are_judged_by_free_space(double free, double total, string level) => Assert.Equal(level, $"{SystemStats.Disk("C:", free, total).Level}");
+
+    [Fact]
+    public async Task This_pc_is_measured_and_warned_about_once()
+    {
+        // Red from 5% makes sure that the memory of any PC that runs this counts as full.
+        var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var stats = new SystemStats(new Options { RedFrom = 5 }, [_root, _root], warnings.Enqueue);
+        await Task.Delay(9000);
+        var meters = stats.Meters.ToDictionary(m => m.Name);   // every name once
+        Assert.InRange(meters["ram"].Part, 0.05, 1);
+        Assert.InRange(meters["cpu"].Part, 0, 1);
+        Assert.Equal(Level.Critical, meters["ram"].Level);
+        Assert.NotEqual(Level.Critical, meters["cpu"].Level);
+        Assert.Single(warnings, w => w.StartsWith("The memory of this PC"));
+        if (meters.TryGetValue("vram", out var vram)) Assert.InRange(vram.Part, 0.001, 1);
+        Assert.Equal("", stats.Line(3));
+        Assert.True(AiCoding.Ui.Screen.VisibleWidth(stats.Line(60)) <= 60);
+    }
+
+    [Theory]
+    [InlineData("qwen35", "x tools", "Fluent")]
+    [InlineData("gemma4", "x", "Fluent")]
+    [InlineData("minicpm5_moe", "<param name=", "Fluent")]
+    [InlineData("qwen2", "for tool in tools", "Works")]      // stands in the engine only as the end of another name
+    [InlineData("mistral3", "[AVAILABLE_TOOLS] tool", "Works")]
+    [InlineData("llama", "just talk", "NoTools")]
+    [InlineData("llama", "", "NoTools")]                     // no way to talk at all
+    [InlineData("qwen35", "", "NoTools")]
+    [InlineData("nomic-bert", null, "No")]
+    [InlineData("someday-7", "tool", "No")]
+    public void Kinds_of_models_are_judged(string architecture, string? template, string fit) => Assert.Equal(fit, $"{ModelKind.Judge(architecture, template)}");
+
+    [Fact]
+    public void The_guide_only_names_kinds_that_the_engine_knows() => Assert.All(ModelKind.Families, f => Assert.NotEqual(Fit.No, ModelKind.Judge(f.Architecture, null)));
+
+    // ---- Updates ----
+
+    [Theory]
+    [InlineData("0.2.0", "0.1.9", true)]
+    [InlineData("v0.10.0", "0.9.0", true)]
+    [InlineData("0.1.0", "0.1.0", false)]
+    [InlineData("0.1.0", "0.2.0", false)]
+    [InlineData("0.2.0", "0.2.0-beta", true)]
+    [InlineData("0.2.0-beta", "0.2.0", false)]
+    [InlineData("nonsense", "0.1.0", false)]
+    public void Newer_versions_are_recognised(string candidate, string current, bool newer) => Assert.Equal(newer, Updater.IsNewer(candidate, current));
+
+    [Fact]
+    public void A_damaged_download_is_refused()
+    {
+        var file = Path.Combine(_root, "aic-win-x64.zip");
+        File.WriteAllText(file, "content");
+        var sum = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant();
+        Assert.True(Updater.IsIntact(file, $"{sum}  aic-win-x64.zip\n"));
+        Assert.False(Updater.IsIntact(file, $"{sum}  other.zip\n"));
+        File.AppendAllText(file, "x");
+        Assert.False(Updater.IsIntact(file, $"{sum}  aic-win-x64.zip\n"));
+    }
+
+    [Fact]
+    public void Only_an_installed_copy_updates_itself()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "versions", "0.1.0"));
+        Assert.Equal(_root, Updater.FindInstallation(Path.Combine(_root, "versions", "0.1.0") + "\\"));
+        Assert.Equal(_root, Updater.FindInstallation(Path.Combine(_root, "current")));
+        Assert.Null(Updater.FindInstallation(Path.Combine(_root, "bin", "Release")));
+        Assert.Null(Updater.Installation);   // the tests run from the source
+    }
+}

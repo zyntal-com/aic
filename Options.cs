@@ -1,0 +1,188 @@
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+
+namespace AiCoding;
+
+/// <summary>Describes an option. It becomes a comment in options.json.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+sealed class AboutAttribute(string text) : Attribute
+{
+    public string Text { get; } = text;
+}
+
+/// <summary>
+/// Every setting. Lives in options.json next to the app and can be edited by hand.
+/// To add an option, add a property here: the file and its comments follow by themselves.
+/// </summary>
+sealed class Options
+{
+    [About("The model to start with: (part of) a file name. Empty takes the first one found. /model changes it.")]
+    public string Model { get; set; } = "MiniCPM5-15B-A2.5B-IQ3_M";
+    [About("Folders to search for .gguf models. Relative paths start at the folder with this file.")]
+    public string[] ModelFolders { get; set; } = ["models", @"%USERPROFILE%\.lmstudio\models"];
+    [About("Where models from Hugging Face are kept. In %TEMP% Windows may clean them up when they are not used for a while; choose another folder to keep them for good.")]
+    public string DownloadFolder { get; set; } = @"%TEMP%\AIC\models";
+    [About("Size of the context window in tokens. All tasks share it, and a single task may use all of it. A model that supports less gets its own maximum.")]
+    public int ContextSize { get; set; } = 262144;
+    [About("How the context is stored on the graphics card: q8 (half the memory, practically no loss) or f16 (exact).")]
+    public string ContextPrecision { get; set; } = "q8";
+    [About("Automatic compression of long conversations. smart: shortens old tool results and thoughts first, and summarises when that is not enough. summary: only summarises. off: only when the whole context is full.")]
+    public string Compression { get; set; } = "smart";
+    [About("How much of the context one conversation may fill before it is compressed, in percent. Lower is faster, as reading slows down with everything that is already there. Higher remembers more details.")]
+    public int CompressAt { get; set; } = 40;
+    [About("How many tokens the graphics card reads in one go, 128 to 2048. 1024 reads long texts about 20 percent faster than 512, but takes almost 1 GB more memory.")]
+    public int ReadStep { get; set; } = 512;
+    [About("Warns when a model with its context needs more graphics memory than this, in GB.")]
+    public double MaxVramGb { get; set; } = 12;
+    [About("How many tasks work at the same time, 1 to 4. More tasks than this wait their turn.")]
+    public int ParallelTasks { get; set; } = 4;
+    [About("How much the workers think before they act. auto: decided for every task, by how difficult it is. off, minimum, medium, max: always that much. More thinking can help with difficult work and is much slower. MiniCPM5 did better with off in our tests.")]
+    public string Thinking { get; set; } = "off";
+    [About("Thinking per role, which goes before the setting above: the coordinator, and every worker role such as coder or reviewer. \"same\" follows the setting above. The coordinator does not think unless you choose it here, so that it answers quickly.")]
+    public Dictionary<string, string> ThinkingPerRole { get; set; } = new() { ["coordinator"] = "off", ["coder"] = "same", ["explorer"] = "same", ["reviewer"] = "max", ["tester"] = "same" };
+    [About("Creativity. 0 uses what the makers of the model advise.")]
+    public double Temperature { get; set; }
+    [About("Lets every worker compare its finished files with your request and your wishes before it may stop. Takes a little longer and catches many mistakes.")]
+    public bool SelfCheck { get; set; } = true;
+    [About("The most steps (replies with tool calls) a worker may take for one task.")]
+    public int MaxSteps { get; set; } = 80;
+    [About("Seconds before a command is stopped, unless the worker asks for more.")]
+    public int CommandTimeout { get; set; } = 180;
+    [About("What the workers may do: allow, ask or deny. edit = change files in the project (always undoable with /undo), command = run commands, web = read web pages, mcp = use tools of the MCP servers below.")]
+    public Dictionary<string, string> Permissions { get; set; } = new() { ["edit"] = "allow", ["command"] = "ask", ["web"] = "ask", ["mcp"] = "ask" };
+    [About("Always write every change to CHANGELOG.md. off: no. keep: in the style of keepachangelog.com, with Added, Changed, Fixed and so on below Unreleased. dated: a list per day. A worker cannot finish before it has said what changed.")]
+    public string Changelog { get; set; } = "off";
+    [About("Git commits when the work on your request is done. off: only with /commit. ask: proposes one. auto: commits by itself. Only the files of the work are committed, and nothing is ever pushed.")]
+    public string GitCommits { get; set; } = "off";
+    [About("What happens when something is really in doubt. ask: you get a question with choices. auto: it decides by itself and tells you what it chose.")]
+    public string Questions { get; set; } = "ask";
+    [About("Commands that never need approval: everything that starts with one of these. Chained commands always ask. Building, testing and looking at git are always allowed.")]
+    public string[] AllowedCommands { get; set; } = [];
+    [About("Commands that are always refused, also in auto mode: everything that contains one of these.")]
+    public string[] DeniedCommands { get; set; } = ["git push", "git reset --hard", "git clean", "format-volume", "shutdown", "restart-computer"];
+    [About("Checks a file right after a worker changed it, by extension. {file} is the file. Mistakes go straight back to the worker. Skipped when the program is not installed. JSON, XML and PowerShell are always checked.")]
+    public Dictionary<string, string> Checks { get; set; } = new() { [".php"] = "php -l {file}", [".js"] = "node --check {file}", [".mjs"] = "node --check {file}", [".cjs"] = "node --check {file}", [".py"] = "python -c \"import sys,ast;ast.parse(open(sys.argv[1],encoding='utf-8').read(),sys.argv[1])\" {file}" };
+    [About("Formats a file right after a worker changed it, by extension. For example: \".css\": \"npx prettier --write {file}\"")]
+    public Dictionary<string, string> Formatters { get; set; } = [];
+    [About("MCP servers whose tools the workers can use. For example: \"docs\": { \"command\": \"C:\\\\tools\\\\docs-mcp.exe\", \"arguments\": [\"--stdio\"] }")]
+    public Dictionary<string, McpServer> McpServers { get; set; } = [];
+    [About("The colours and the animation. /theme shows them all.")]
+    public string Theme { get; set; } = "ember";
+    [About("fixed: the header stays at the top and the input at the bottom, and only the middle moves (PgUp, PgDn or the mouse wheel). flowing: everything moves down with the text, as in an ordinary terminal.")]
+    public string Layout { get; set; } = "fixed";
+    [About("Moving signs and travelling light while work is going on.")]
+    public bool Animations { get; set; } = true;
+    [About("Shows the processor, memory, graphics card and disk in the status line: green is fine, yellow is getting full, red is almost full.")]
+    public bool SystemStats { get; set; } = true;
+    [About("Warns in the conversation, with advice, when the memory, the graphics memory or a disk is almost full.")]
+    public bool SystemWarnings { get; set; } = true;
+    [About("From how many percent memory counts as almost full (red). Yellow begins 15 lower. The graphics memory gets 5 more, as the model fills a large part of it on purpose. A disk is red below 15 GB of free space.")]
+    public int RedFrom { get; set; } = 90;
+    [About("How much of the work you see. quiet: only answers, results and problems. normal: also every step of the workers. detailed: also the changes in the code and the output of commands. Tab always shows everything of one agent.")]
+    public string Output { get; set; } = "normal";
+    [About("Where the conversations and what you typed are kept, per project folder. In %TEMP% Windows may clean them up when it runs out of room. Choose another folder, such as %APPDATA%\\AIC, to keep them for good. Counts after a restart.")]
+    public string SessionFolder { get; set; } = @"%TEMP%\AIC";
+    [About("Goes on with the last conversation in the folder when aic starts.")]
+    public bool ResumeAtStart { get; set; }
+    [About("New versions of aic. notify: looks once a day and tells you. auto: also installs them, for the next start. off: never looks. /update always works.")]
+    public string Updates { get; set; } = "notify";
+    [About("Learns your lasting preferences from what you say. Turn off to only remember with /remember.")]
+    public bool LearnPreferences { get; set; } = true;
+
+    public sealed class McpServer
+    {
+        public string Command { get; set; } = "";
+        public string[] Arguments { get; set; } = [];
+        public Dictionary<string, string> Environment { get; set; } = [];
+        public bool Enabled { get; set; } = true;
+    }
+
+    public static readonly string[] ThinkingLevels = ["auto", "off", "minimum", "medium", "max"];
+
+    /// <summary>The level that was set for a role: auto, off, minimum, medium or max.</summary>
+    public string ThinkingOf(string role) => ThinkingPerRole.GetValueOrDefault(role, "same") is var own && ThinkingLevels.Contains(own) ? own : role == "coordinator" ? "off" : Thinking;
+
+    /// <summary>The most tokens to think before each step. 0 is no thinking.</summary>
+    /// <param name="advice">What was decided for this task, which counts when the setting is auto.</param>
+    public int ThinkingBudget(string role, string? advice) =>
+        (ThinkingOf(role) is var level and not "auto" ? level : advice?.Trim().ToLowerInvariant()) switch { "off" => 0, "minimum" => 500, "max" => 10000, _ => 3000 };
+
+    static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true, WriteIndented = false,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    static string FilePath => Path.Combine(UserFolder, "options.json");
+
+    /// <summary>The app's own folder: the nearest one above the program that holds the engine.</summary>
+    public static string Home { get; } = FindHome();
+
+    /// <summary>
+    /// Where the settings, the memory and the user's own texts are. Never in the program itself once it is installed, as an update
+    /// replaces that. Whoever runs from the source keeps everything together.
+    /// </summary>
+    public static string UserFolder { get; } = File.Exists(Path.Combine(Home, "AiCoding.csproj")) ? Home : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AIC");
+
+    /// <summary>The user's own version of a file of the app, which goes before the original.</summary>
+    public static string OwnCopy(string name)
+    {
+        var own = Path.Combine(UserFolder, name);
+        if (!File.Exists(own) && File.Exists(Path.Combine(Home, name)))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(own)!);
+            File.Copy(Path.Combine(Home, name), own);
+        }
+        return own;
+    }
+
+    static string FindHome()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+            if (Directory.Exists(Path.Combine(dir.FullName, "native", "vulkan"))) return dir.FullName;
+        return AppContext.BaseDirectory;
+    }
+
+    public static Options Load()
+    {
+        var options = new Options();
+        if (File.Exists(FilePath))
+            try { options = JsonSerializer.Deserialize<Options>(File.ReadAllText(FilePath), Json) ?? options; }
+            catch (JsonException e)
+            {
+                File.Copy(FilePath, FilePath + ".broken", overwrite: true);
+                Console.Error.WriteLine($"options.json has a mistake ({e.Message}). Using the defaults; your version is kept as options.json.broken.");
+            }
+        options.ParallelTasks = Math.Clamp(options.ParallelTasks, 1, 4);
+        if (options.Changelog is not ("keep" or "dated")) options.Changelog = "off";
+        if (!ThinkingLevels.Contains(options.Thinking)) options.Thinking = "auto";
+        options.RedFrom = Math.Clamp(options.RedFrom, 30, 98);
+        options.CompressAt = Math.Clamp(options.CompressAt, 5, 95);
+        options.ContextSize = Math.Max(options.ContextSize, 16384);
+        options.Save();
+        return options;
+    }
+
+    public void Save()
+    {
+        var text = new StringBuilder("{\n");
+        var properties = typeof(Options).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        foreach (var p in properties)
+            text.Append($"  // {p.GetCustomAttribute<AboutAttribute>()?.Text}\n")
+                .Append($"  \"{JsonNamingPolicy.CamelCase.ConvertName(p.Name)}\": {JsonSerializer.Serialize(p.GetValue(this), p.PropertyType, Json)}{(p == properties[^1] ? "" : ",")}\n");
+        Files.WriteSafely(FilePath, text.Append("}\n").ToString());
+    }
+}
+
+static class Files
+{
+    /// <summary>Replaces a file in one go, so a crash never leaves half of it.</summary>
+    public static void WriteSafely(string path, string text)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temp = path + ".new";
+        File.WriteAllText(temp, text);
+        File.Move(temp, path, overwrite: true);
+    }
+}

@@ -1,0 +1,172 @@
+{
+  "title": "Python",
+  "extensions": [
+    ".py"
+  ],
+  "options": [
+    {
+      "key": "documentation",
+      "label": "Docstrings",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "public",
+          "rule": "Write a docstring for every module, class and public function.",
+          "check": {
+            "lines": "^\\s*(?:async\\s+def|def|class)\\s+(?!_)\\w+",
+            "after": "^\\s*[rRuU]?(?:\\\"\\\"\\\"|''')",
+            "what": "a docstring"
+          }
+        },
+        {
+          "name": "everything",
+          "rule": "Write a docstring for every module, class and function.",
+          "check": {
+            "lines": "^\\s*(?:async\\s+def|def|class)\\s+\\w+",
+            "after": "^\\s*[rRuU]?(?:\\\"\\\"\\\"|''')",
+            "what": "a docstring"
+          }
+        }
+      ]
+    },
+    {
+      "key": "docstyle",
+      "label": "Style of docstrings",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "Google",
+          "rule": "Write docstrings in Google style, with Args, Returns and Raises."
+        },
+        {
+          "name": "NumPy",
+          "rule": "Write docstrings in NumPy style."
+        },
+        {
+          "name": "one line",
+          "rule": "Keep docstrings to one line where possible."
+        }
+      ]
+    },
+    {
+      "key": "types",
+      "label": "Type hints",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "always",
+          "rule": "Give every parameter and every return value a type hint.",
+          "check": {
+            "forbid": "^\\s*(?:async\\s+)?def\\s+\\w+\\s*\\([^)]*\\)\\s*:"
+          }
+        }
+      ]
+    },
+    {
+      "key": "quotes",
+      "label": "Quotes",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "double",
+          "rule": "Use double quotes for text."
+        },
+        {
+          "name": "single",
+          "rule": "Use single quotes for text."
+        }
+      ]
+    },
+    {
+      "key": "strings",
+      "label": "Filling in text",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "f-strings",
+          "rule": "Use f-strings, not % or format().",
+          "check": {
+            "forbid": "['\\\"]\\s*%\\s*[\\w(]|['\\\"]\\.format\\("
+          }
+        }
+      ]
+    },
+    {
+      "key": "indent",
+      "label": "Indentation",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "4 spaces",
+          "rule": "Indent with 4 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "2 spaces",
+          "rule": "Indent with 2 spaces, never with tabs.",
+          "check": {
+            "forbid": "^\\s*\\t"
+          }
+        },
+        {
+          "name": "tabs",
+          "rule": "Indent with tabs.",
+          "check": {
+            "forbid": "^ {2,}(?![ *])"
+          }
+        }
+      ]
+    },
+    {
+      "key": "lineLength",
+      "label": "Longest line",
+      "choices": [
+        {
+          "name": "free"
+        },
+        {
+          "name": "79",
+          "rule": "Keep lines at most 79 characters long.",
+          "check": {
+            "maxLine": 79
+          }
+        },
+        {
+          "name": "88",
+          "rule": "Keep lines at most 88 characters long.",
+          "check": {
+            "maxLine": 88
+          }
+        },
+        {
+          "name": "100",
+          "rule": "Keep lines at most 100 characters long.",
+          "check": {
+            "maxLine": 100
+          }
+        },
+        {
+          "name": "120",
+          "rule": "Keep lines at most 120 characters long.",
+          "check": {
+            "maxLine": 120
+          }
+        }
+      ]
+    }
+  ]
+}
