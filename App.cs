@@ -350,9 +350,9 @@ sealed class App : IDisposable
 
     IEnumerable<string> Welcome()
     {
-        static string Logo(string line) => Theme.Gradient(line, Theme.Current.Busy, Theme.Current.Accent, 11);
-        yield return $"{Logo("▄▀█ █ █▀▀")}   your team of programmers   {Color.Dim}{Updater.Version} · highly experimental";
-        yield return $"{Logo("█▀█ █ █▄▄")}   {Color.Dim}{Cut(_workspace.Root, 60)}";
+        var logo = Theme.Logo();
+        yield return $"{logo.Top}   your team of programmers   {Color.Dim}{Updater.Version} · highly experimental";
+        yield return $"{logo.Bottom}   {Color.Dim}{Cut(_workspace.Root, 60)}";
     }
 
     static string Keys => string.Join("   ", new[] { ("Tab", "agents"), ("Shift+Tab", "mode"), ("/", "commands"), ("@", "files"), ("!", "PowerShell"), ("PgUp PgDn", "scroll") }.Select(k => $"{Color.Accent}{k.Item1}{Color.Dim} {k.Item2}"));

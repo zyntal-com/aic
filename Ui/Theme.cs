@@ -53,6 +53,15 @@ sealed record Theme(string Name, string Description, int Accent, int Busy, int S
     }
 
     /// <summary>Lets the colour of a text run from one to the other.</summary>
+    /// <summary>The logo in two lines: a prompt with the four workers behind it, and the name. The same as docs/images/logo.svg.</summary>
+    public static (string Top, string Bottom) Logo()
+    {
+        var tasks = Current.Tasks;
+        string Name(string line) => Gradient(line, Current.Busy, Current.Accent, 11);
+        return ($"{Code(Current.Busy)}▀▄ {Code(tasks[0])}━━ {Code(tasks[1])}━{Color.Off}   {Name("▄▀█ █ █▀▀")}",
+            $"{Code(Current.Busy)}▄▀ {Code(tasks[2])}━ {Code(tasks[3])}━━{Color.Off}   {Name("█▀█ █ █▄▄")}");
+    }
+
     public static string Gradient(string text, int from, int to, int width)
     {
         var result = new StringBuilder();

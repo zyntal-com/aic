@@ -10,6 +10,7 @@
     <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)version.txt').Trim())</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>aic</Product>
+    <ApplicationIcon>docs\images\logo.ico</ApplicationIcon>
     <Company>Zyntal.com</Company>
     <Copyright>Copyright (c) 2026 Zyntal.com</Copyright>
     <Description>A team of AI programmers in your console, running on your own graphics card.</Description>
@@ -19,6 +20,11 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <!-- A release brings its own .NET. Between the files of an ordinary build, that would keep those from starting. -->
+  <PropertyGroup Condition="'$(ForRelease)' == 'true'">
+    <OutputPath>bin\ForRelease\</OutputPath>
   </PropertyGroup>
 
   <!-- What the program needs beside it. From the source it finds these in the folders above it. -->

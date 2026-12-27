@@ -24,7 +24,7 @@ static class Demo
                 ($"● 2 Dark mode with variables: run command  {Seconds():F0}s  3/4  {4.1 + Seconds() / 30:F1}k  98 t/s", Color.Task(2)), ("    ▸ 4. Look at both colour schemes once more", Color.Text),
                 ($"● 3 Contact form that checks its input: thinking  {Seconds():F0}s  1/5  {5.2 + Seconds() / 25:F1}k  112 t/s", Color.Task(3)), ("    ▸ 2. Check every field on the server, and keep what was typed", Color.Text)],
             Status = room => ($"{Color.Dim}demo · 12k of 256k · /exit leaves", stats?.Line(room - 34) ?? ""),
-            Header = width => [.. Frame.Box("", [$"{Theme.Gradient("▄▀█ █ █▀▀", Theme.Current.Busy, Theme.Current.Accent, 11)}   your team of programmers", $"{Theme.Gradient("█▀█ █ █▄▄", Theme.Current.Busy, Theme.Current.Accent, 11)}   {Color.Dim}a demonstration, without a model"], width, Color.Accent)],
+            Header = width => [.. Frame.Box("", [$"{Theme.Logo().Top}   your team of programmers", $"{Theme.Logo().Bottom}   {Color.Dim}a demonstration, without a model"], width, Color.Accent)],
             Mode = () => ("build", Color.Good),
             Suggest = before => before.StartsWith('/') && !before.Contains(' ') ? [.. new[] { ("/exit", "Leave"), ("/ask", "Show a question"), ("/theme", "Choose colours"), ("/layout", "Fixed or flowing"), ("/may", "Show a request for permission"), ("/long", "The same for a long command") }.Where(c => c.Item1.StartsWith(before)).Select(c => new Suggestion(c.Item1, c.Item1, c.Item2))] : [],
             Pages = () => [new("1", "● 1 Alarm app", Color.Task(1), () => [("writing · coder · step 4 · 6.6k context", Color.Busy), .. Plan()], () => (1, () => "", code + source[..Math.Min(source.Length, (int)(Seconds() * 300))]), _ => { })],

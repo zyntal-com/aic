@@ -17,3 +17,7 @@ dotnet run -c Release -- --demo     # the screen, without a model
 - Add a test for what you change, and a line in `CHANGELOG.md`.
 
 By contributing you agree that your work is published under the [MIT license](LICENSE).
+
+## Getting it into main
+
+Nobody pushes to `main` directly. Make a branch and open a pull request: it can be merged when the tests have passed.

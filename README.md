@@ -1,3 +1,4 @@
+<p align="center"><img src="docs/images/logo.svg" width="104" alt=""></p>
 <h1 align="center">aic</h1>
 
 <p align="center"><b>A team of AI programmers in your console, running completely on your own graphics card.</b></p>
