@@ -14,7 +14,7 @@ sealed class Gguf
     static readonly ConcurrentDictionary<(string, long), Gguf?> Known = new();
 
     /// <summary>Null when it is not a model file.</summary>
-    public static Gguf? Read(string path) => Known.GetOrAdd((path, new FileInfo(path).Length), _ =>
+    public static Gguf? Read(string path) => Known.GetOrAdd((path, File.Exists(path) ? new FileInfo(path).Length : 0), _ =>
     {
         try { using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16); return Read(file); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
@@ -69,7 +69,8 @@ sealed class Gguf
             case 9:
                 var kind = r.ReadUInt32();
                 var count = r.ReadUInt64();
-                if (count > 1 << 20) throw new InvalidDataException();
+                // A list of lists has no use here, and thousands of them inside each other would end the app.
+                if (count > 1 << 20 || kind == 9) throw new InvalidDataException();
                 var list = new List<double>();
                 for (ulong i = 0; i < count; i++) if (Value(r, kind) is double number) list.Add(number);
                 return list.ToArray();
@@ -92,7 +93,7 @@ sealed class Gguf
     public double Memory(long fileSize, Options options)
     {
         const double gb = 1 << 30;
-        var layers = (int)Number("block_count");
+        var layers = (int)Math.Clamp(Number("block_count"), 0, 1000);   // what it says is not to be trusted
         var context = Context > 0 ? Math.Min(options.ContextSize, Context) : options.ContextSize;
         var heads = Number("attention.head_count", 1);
         var size = Number("embedding_length") / Math.Max(1, heads);

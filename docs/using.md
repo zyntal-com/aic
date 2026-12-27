@@ -1,7 +1,8 @@
 # Using aic
 
 Type what you want, in your own words. The coordinator looks at your project, gives the work to one or more workers, and tells you the
-outcome. You can go on typing while they work.
+outcome. You can go on typing while they work. Every file has one owner at a time: tasks that share a file take turns, and the same work is
+not started twice.
 
 ## Keys
 
@@ -9,12 +10,12 @@ outcome. You can go on typing while they work.
 |---|---|
 | `/` | all commands, with completion |
 | `@name` | point at a file. Loose letters are enough: `@usrctl` finds `UserController.php` |
-| `!command` | run a PowerShell command yourself. The coordinator sees the output |
+| `!command` | run a PowerShell command yourself, in the background. The coordinator sees the output, and `Esc` stops it |
 | `Tab` | look into the agents, one after the other. What you type there goes to that agent |
 | `Shift+Tab` | switch between build, plan and auto |
 | `↑` `↓` | what you typed before, also after a restart. `Ctrl+R` searches in it |
 | `PgUp` `PgDn` | scroll. The mouse wheel works too |
-| `Esc` | back, or interrupt the coordinator (`/stop` stops workers) |
+| `Esc` | back, stop your own `!command`, or interrupt the coordinator (`/stop` stops workers) |
 | `Ctrl+Enter` | a new line |
 | `Ctrl+C` twice | leave |
 
@@ -23,6 +24,9 @@ outcome. You can go on typing while they work.
 - **build** changes files, and asks before it runs commands that can do harm.
 - **plan** only looks. It ends with a plan, and `/go` carries it out.
 - **auto** never asks. Only for projects that you can restore: see [safety](safety.md).
+
+Workers make numbered steps before they start, and you see them being ticked off. The steps stay as they are: a worker can add one at the end,
+or skip one with a reason, but not quietly rewrite or drop them.
 
 ## Commands
 

@@ -43,8 +43,9 @@ if (Has("--help") || Has("-h"))
 try
 {
     var options = Options.Load();
-    if (Value("--model") is { } model) options.Model = model;
-    string[] withValue = ["-p", "--model", "--bench", "--needle"];
+    if (Value("--model") is { } model) options.UseForNow(model);
+    if (options.Problem != "" && Value("-p") != null) Console.Error.WriteLine(options.Problem);
+    string[] withValue = ["-p", "--model", "--bench", "--needle", "--resume"];
     var folder = args.Where((a, i) => !a.StartsWith('-') && (i == 0 || !withValue.Contains(args[i - 1]))).FirstOrDefault() ?? Environment.CurrentDirectory;
     if (!Directory.Exists(folder)) { Console.Error.WriteLine($"There is no folder {folder}."); return 2; }
 
@@ -54,7 +55,7 @@ try
     if (Has("--needle")) return await Bench.Needle(options, int.TryParse(Value("--needle"), out var tokens) ? tokens : 240000);
 
     using var app = new App(options, folder, interactive: Value("-p") == null);
-    return Value("-p") is { } request ? await app.RunOnce(request, Has("--auto"), Has("--plan")) : await app.Run(Has("--resume") || Has("-c"));
+    return Value("-p") is { } request ? await app.RunOnce(request, Has("--auto"), Has("--plan")) : await app.Run(Has("--resume") || Has("-c"), Value("--resume"));
 }
 catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException or LLama.Exceptions.RuntimeError or LLama.Exceptions.LoadWeightsFailedException)
 {

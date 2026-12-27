@@ -7,6 +7,9 @@ namespace AiCoding.Memory;
 /// <summary>A text file with optional settings at the top, between lines of three dashes.</summary>
 record Document(string Name, string Text, Dictionary<string, string> Settings)
 {
+    /// <summary>It came with the project, and so perhaps from somebody else.</summary>
+    public bool FromProject { get; init; }
+
     public string Get(string setting, string fallback = "") => Settings.GetValueOrDefault(setting, fallback);
 
     public static Document Read(string path)
@@ -33,7 +36,8 @@ sealed class Library(Workspace workspace)
     /// <param name="kind">practices, roles, skills or commands: the name of the folder.</param>
     public List<Document> All(string kind) =>
         [.. new[] { Path.Combine(workspace.DataFolder, kind), Path.Combine(Options.UserFolder, kind), Path.Combine(Options.Home, kind) }.Where(Directory.Exists)
-            .SelectMany(d => Directory.GetFiles(d, "*.md")).DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).Select(Document.Read)];
+            .SelectMany(d => Directory.GetFiles(d, "*.md")).DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+            .Select(f => Document.Read(f) with { FromProject = f.StartsWith(workspace.DataFolder, StringComparison.OrdinalIgnoreCase) })];
 
     public Document? Find(string kind, string name) => All(kind).FirstOrDefault(d => d.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
@@ -53,7 +57,10 @@ sealed class Library(Workspace workspace)
     }
 
     /// <summary>The file with the rules of the project, or null. Written by /init, or by another AI tool.</summary>
-    public string? RulesFile() => new[] { "AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md" }.FirstOrDefault(f => File.Exists(Path.Combine(workspace.Root, f)));
+    public string? RulesFile() => new[] { "AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md" }.FirstOrDefault(f => File.Exists(Path.Combine(workspace.Root, f)) && IsInside(f));
+
+    /// <summary>False for a link to a file somewhere else, which the project has no business reading.</summary>
+    bool IsInside(string name) { try { workspace.Resolve(name); return true; } catch (ToolException) { return false; } }
 
     /// <summary>What the project itself asks of whoever works on it.</summary>
     public string ProjectRules() =>

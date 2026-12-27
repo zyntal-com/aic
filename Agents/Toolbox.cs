@@ -253,7 +253,10 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
             static string Indent(string line) => line[..(line.Length - line.TrimStart().Length)];
             var first = Array.FindIndex(wanted, w => w.Trim() != "");
             var (has, should) = (Indent(wanted[first]), Indent(lines[at + first]));
-            var moved = newText.Trim('\n').Split('\n').Select(l => l.Trim() == "" ? "" : l.StartsWith(has) ? should + l[has.Length..] : l);
+            // The deeper lines have to follow too, when the model wrote spaces in a file with tabs.
+            var unit = should.Length > 0 && has.Length % should.Length == 0 && has.Length > 0 ? has.Length / should.Length : 4;
+            string Deeper(string rest) => should.StartsWith('\t') && rest.StartsWith(' ') ? new string('\t', Indent(rest).Length / unit) + rest.TrimStart(' ') : rest;
+            var moved = newText.Trim('\n').Split('\n').Select(l => l.Trim() == "" ? "" : l.StartsWith(has) ? should + Deeper(l[has.Length..]) : l);
             return string.Join('\n', [.. lines[..at], .. moved, .. lines[(at + wanted.Length)..]]);
         }
 

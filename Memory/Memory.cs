@@ -54,6 +54,9 @@ sealed class LongTermMemory(Workspace workspace, bool withUser = true)
         }
     }
 
+    /// <summary>Forgets by the words themselves, as a number may have moved in the meantime.</summary>
+    public string? Forget(string text) { lock (_lock) return All.FindIndex(m => m.Text == text) is >= 0 and var at ? Forget(at + 1) : null; }
+
     static void Save(string file, IEnumerable<string> lines) =>
         Files.WriteSafely(file, $"# What to remember {(file == UserFile ? "about how the user likes to work" : "about this project")}\n\n{string.Concat(lines.Select(l => $"- {l}\n"))}");
 
@@ -139,7 +142,9 @@ sealed class NoteTaker(ModelEngine engine, Lane lane, LongTermMemory memory)
                 var wish = m.Groups[4].Value.Trim();
                 // The word has to come from the user too.
                 if (Regex.Match(m.Groups[5].Value, "^`(.+)` in (\\.[a-z]+)") is { Success: true } avoid && Regex.IsMatch(said, $@"(?<!\w){Regex.Escape(avoid.Groups[1].Value)}(?!\w)")) wish += $" [avoid {avoid.Value}]";
-                if (memory.Add(wish, m.Groups[1].Value == "project", replaces >= 1 && replaces <= known.Count && learned.Count == 0 ? replaces : null)) learned.Add(wish);
+                int? old = replaces >= 1 && replaces <= known.Count && learned.Count == 0 ? replaces : null;
+                // Said too when something else makes place for it: a small model may point at the wrong one.
+                if (memory.Add(wish, m.Groups[1].Value == "project", old)) learned.Add(old is { } number ? $"{wish}  (instead of: {known[number - 1].Text})" : wish);
             }
             return learned;
         }

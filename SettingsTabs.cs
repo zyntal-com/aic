@@ -85,7 +85,7 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
         [
             new("Learning", [Switch(nameof(Options.LearnPreferences), "Learn from what you say"), new("Remember something", "One clear wish for all your projects. Start with project: for only this one.", () => "", Remember)]),
             new("Conversations", [Switch(nameof(Options.ResumeAtStart), "Go on with the last one at start"), Text(nameof(Options.SessionFolder), "Kept in")]),
-            new("What is remembered", [.. memory.All.Select((m, i) => new Setting(m.Text, m.Project ? "For this project. Choose forget to remove it." : "For all projects. Choose forget to remove it.", () => "keep", v => { if (v == "forget") memory.Forget(i + 1); }, [("keep", ""), ("forget", "removes it for good")]) { AsList = true })]),
+            new("What is remembered", [.. memory.All.Select(m => new Setting(m.Text, m.Project ? "For this project. Choose forget to remove it." : "For all projects. Choose forget to remove it.", () => "keep", v => { if (v == "forget") memory.Forget(m.Text); }, [("keep", ""), ("forget", "removes it for good")]) { AsList = true })]),
         ]),
         new("Look",
         [

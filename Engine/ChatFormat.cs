@@ -42,12 +42,51 @@ abstract partial class ChatFormat
     public abstract string ThoughtStart { get; }
     public abstract string ThoughtEnd { get; }
 
+    /// <summary>What a call of a tool begins with.</summary>
+    protected abstract string[] CallMarks { get; }
+
     /// <param name="thinking">Whether the reply was started in the middle of a thought.</param>
-    public virtual bool IsThinking(string reply, bool thinking)
+    public bool IsThinking(string reply, bool thinking) => Split(reply, thinking).Thinking;
+
+    /// <summary>The text for the user in a reply that is still being written: without thoughts, and up to the first call.</summary>
+    public string VisibleSoFar(string reply, bool thinking)
     {
-        var end = reply.LastIndexOf(ThoughtEnd.Trim(), StringComparison.Ordinal);
-        var start = reply.LastIndexOf(ThoughtStart.Trim(), StringComparison.Ordinal);
-        return start > end || (thinking && StartsInThought && end < 0);
+        var said = Split(reply, thinking).Said;
+        return (FirstCall(said) is >= 0 and var call ? said[..call] : said).Trim();
+    }
+
+    int FirstCall(string text)
+    {
+        var first = -1;
+        foreach (var mark in CallMarks) if (text.IndexOf(mark, StringComparison.Ordinal) is >= 0 and var at && (first < 0 || at < first)) first = at;
+        return first;
+    }
+
+    /// <summary>
+    /// Takes the thoughts out of a reply. Only before the first call: after that, the same marks are part of a file that is being written.
+    /// </summary>
+    (string Said, bool Thinking) Split(string reply, bool thinking)
+    {
+        var (start, end) = (ThoughtStart.Trim(), ThoughtEnd.Trim());
+        var said = new StringBuilder();
+        var inThought = thinking && StartsInThought && !reply.AsSpan().TrimStart().StartsWith(start);
+        while (true)
+        {
+            if (inThought)
+            {
+                var closes = reply.IndexOf(end, StringComparison.Ordinal);
+                if (closes < 0) return (said.ToString(), true);
+                reply = reply[(closes + end.Length)..];
+                inThought = false;
+            }
+            var call = FirstCall(reply);
+            var before = call < 0 ? reply : reply[..call];
+            var opens = before.IndexOf(start, StringComparison.Ordinal);
+            if (opens < 0) return (said.Append(before.Replace(end, "")).Append(call < 0 ? "" : reply[call..]).ToString(), false);
+            said.Append(before[..opens]);
+            reply = reply[(opens + start.Length)..];
+            inThought = true;
+        }
     }
 
     /// <summary>Whether a reply begins in the middle of a thought, without a mark.</summary>
@@ -55,21 +94,14 @@ abstract partial class ChatFormat
 
     public Parsed Parse(string reply, bool thinking)
     {
-        var visible = StripThoughts(reply, thinking);
+        var visible = Split(reply, thinking).Said.Trim();
         var parsed = ParseCalls(visible);
         // Sometimes a model forgets to close its thoughts before it acts.
         return parsed.Calls.Count == 0 && visible.Trim() == "" && ParseCalls(reply) is { Calls.Count: > 0 } hidden ? hidden with { Visible = "" } : parsed;
     }
 
     /// <summary>An older reply, to be read again without its thoughts.</summary>
-    public Part[] WithoutThoughts(string reply, bool thinking) => [(thinking && StartsInThought ? ThoughtEnd : "") + StripThoughts(reply, thinking)];
-
-    string StripThoughts(string reply, bool thinking)
-    {
-        var (start, end) = (ThoughtStart.Trim(), ThoughtEnd.Trim());
-        if (thinking && StartsInThought && !reply.TrimStart().StartsWith(start)) reply = start + reply;
-        return Regex.Replace(reply, $"{Regex.Escape(start)}.*?({Regex.Escape(end)}|$)", "", RegexOptions.Singleline).Replace(end, "").Trim();
-    }
+    public Part[] WithoutThoughts(string reply, bool thinking) => [(thinking && StartsInThought ? ThoughtEnd : "") + Split(reply, thinking).Said.Trim()];
 
     protected abstract Parsed ParseCalls(string text);
 
@@ -93,6 +125,8 @@ abstract partial class ChatFormat
         public override string ThoughtStart => "<think>\n";
         public override string ThoughtEnd => "\n</think>\n\n";
         public override bool StartsInThought => dialect != Dialect.Unknown;
+
+        protected override string[] CallMarks => ["<tool_call>", "<function=", "<function name="];
 
         string Opening(bool thinking) => dialect == Dialect.Unknown ? "" : thinking ? "<think>\n" : "<think>\n\n</think>\n\n";
 
@@ -151,34 +185,50 @@ abstract partial class ChatFormat
         protected override Parsed ParseCalls(string text)
         {
             var calls = new List<ToolCall>();
-            foreach (Match call in Call().Matches(text))
+            var end = 0;
+            // Its own way first. A file that is being written may hold a call in the other way, and that is only text.
+            if (dialect == Dialect.MiniCpm) { Named(); if (calls.Count == 0) Tagged(); } else { Tagged(); if (calls.Count == 0) Named(); }
+
+            void Tagged()
             {
-                var arguments = new Dictionary<string, string>();
-                foreach (Match p in Argument().Matches(call.Groups["body"].Value)) arguments[p.Groups["name"].Value] = p.Groups["value"].Value;
-                calls.Add(new(call.Groups["name"].Value, arguments));
+                foreach (Match call in Call().Matches(text))
+                {
+                    var arguments = new Dictionary<string, string>();
+                    foreach (Match p in Argument().Matches(call.Groups["body"].Value)) arguments[p.Groups["name"].Value] = p.Groups["value"].Value;
+                    calls.Add(new(call.Groups["name"].Value, arguments));
+                    end = call.Index + call.Length;
+                }
             }
-            foreach (Match call in NamedCall().Matches(text))
+
+            void Named()
             {
-                var arguments = new Dictionary<string, string>();
-                foreach (Match p in NamedArgument().Matches(call.Groups["body"].Value))
-                    // Only outside of CDATA are the special characters written as codes.
-                    arguments[p.Groups["name"].Value] = p.Groups["data"].Success ? OneLineBreak().Replace(p.Groups["data"].Value, "") : global::System.Net.WebUtility.HtmlDecode(p.Groups["value"].Value.Trim('\r', '\n'));
-                calls.Add(new(call.Groups["name"].Value, arguments));
+                foreach (Match call in NamedCall().Matches(text))
+                {
+                    var arguments = new Dictionary<string, string>();
+                    foreach (Match p in NamedArgument().Matches(call.Groups["body"].Value))
+                        // Only outside of CDATA are the special characters written as codes.
+                        arguments[p.Groups["name"].Value] = p.Groups["data"].Success ? OneLineBreak().Replace(p.Groups["data"].Value, "") : global::System.Net.WebUtility.HtmlDecode(p.Groups["value"].Value.Trim('\r', '\n'));
+                    calls.Add(new(call.Groups["name"].Value, arguments));
+                    end = call.Index + call.Length;
+                }
             }
+
             // Some models were taught to write JSON instead.
             if (calls.Count == 0)
                 foreach (Match call in JsonCall().Matches(text))
                     try
                     {
                         using var json = JsonDocument.Parse(call.Groups[1].Value);
-                        calls.Add(new(json.RootElement.GetProperty("name").GetString() ?? "", json.RootElement.GetProperty("arguments").EnumerateObject()
-                            .ToDictionary(p => p.Name, p => p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString()! : p.Value.GetRawText())));
+                        var arguments = new Dictionary<string, string>();
+                        foreach (var p in json.RootElement.GetProperty("arguments").EnumerateObject()) arguments[p.Name] = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString()! : p.Value.GetRawText();
+                        calls.Add(new(json.RootElement.GetProperty("name").GetString() ?? "", arguments));
+                        end = call.Index + call.Length;
                     }
                     catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { /* reported below */ }
-            var first = text.IndexOf("<tool_call>", StringComparison.Ordinal);
-            if (first < 0) first = text.IndexOf("<function=", StringComparison.Ordinal);
-            if (first < 0) first = text.IndexOf("<function name=", StringComparison.Ordinal);
-            return new((first < 0 ? text : text[..first]).Trim(), calls, first >= 0 && calls.Count == 0
+            var first = FirstCall(text);
+            // Also when only the last of several calls was cut off.
+            var isCutOff = first >= 0 && (calls.Count == 0 || FirstCall(text[end..]) >= 0);
+            return new((first < 0 ? text : text[..first]).Trim(), calls, isCutOff
                 ? dialect == Dialect.MiniCpm ? "Your function call was not complete. Write it again as <function name=\"...\"><param name=\"...\">value</param></function>, with <![CDATA[ and ]]> around code. If the content was very long, write the file in smaller parts."
                 : "Your function call was not complete. Write it again as <tool_call>, <function=name>, one <parameter=name> block for each parameter, </function>, </tool_call>. If the content was very long, write the file in smaller parts." : null);
         }
@@ -187,9 +237,9 @@ abstract partial class ChatFormat
         private static partial Regex Call();
         [GeneratedRegex(@"<parameter=(?<name>\w+)>\r?\n?(?<value>.*?)\r?\n?</parameter>(?=\s*(<parameter=\w+>|$))", RegexOptions.Singleline)]
         private static partial Regex Argument();
-        [GeneratedRegex(@"<function name=""(?<name>[\w\-.]+)"">(?<body>(?:\s*<param name=""\w+"">(?:\s*<!\[CDATA\[.*?\]\]>\s*|.*?)</param>)*\s*)</function>", RegexOptions.Singleline)]
+        [GeneratedRegex(@"<function name=""(?<name>[\w\-.]+)"">(?<body>(?>\s*<param name=""\w+"">(?>\s*<!\[CDATA\[.*?\]\]>\s*</param>|(?!\s*<!\[CDATA\[).*?</param>))*\s*)</function>", RegexOptions.Singleline)]
         private static partial Regex NamedCall();
-        [GeneratedRegex(@"<param name=""(?<name>\w+)"">(?:\s*<!\[CDATA\[(?<data>.*?)\]\]>\s*|(?<value>.*?))</param>", RegexOptions.Singleline)]
+        [GeneratedRegex(@"<param name=""(?<name>\w+)"">(?>\s*<!\[CDATA\[(?<data>.*?)\]\]>\s*</param>|(?!\s*<!\[CDATA\[)(?<value>.*?)</param>)", RegexOptions.Singleline)]
         private static partial Regex NamedArgument();
         // One line break after the opening and one before the closing belong to the marks and not to the text.
         [GeneratedRegex(@"\A\r?\n|\r?\n\z")]
@@ -202,6 +252,7 @@ abstract partial class ChatFormat
     {
         const string Quote = "<|\"|>";
 
+        protected override string[] CallMarks => ["<|tool_call>"];
         public override string ThoughtStart => "<|channel>thought\n";
         public override string ThoughtEnd => "\n<channel|>";
 
@@ -234,14 +285,15 @@ abstract partial class ChatFormat
                         : p.Groups["plain"].Value.Trim();
                 calls.Add(new(call.Groups["name"].Value, arguments));
             }
-            var first = text.IndexOf("<|tool_call>", StringComparison.Ordinal);
+            var first = FirstCall(text);
+            var end = Call().Matches(text).LastOrDefault() is { } last ? last.Index + last.Length : 0;
             var visible = (first < 0 ? text : text[..first]).Replace("<|tool_response>", "").Replace("<turn|>", "").Trim();
-            return new(visible, calls, first >= 0 && calls.Count == 0 ? "Your function call was not complete. Write the whole call again. If the content was very long, write the file in smaller parts." : null);
+            return new(visible, calls, first >= 0 && (calls.Count == 0 || FirstCall(text[end..]) >= 0) ? "Your function call was not complete. Write the whole call again. If the content was very long, write the file in smaller parts." : null);
         }
 
-        [GeneratedRegex(@"<\|tool_call>\s*call:(?<name>[\w\-.]+)\{(?<body>(?:<\|""\|>.*?<\|""\|>|[^<}])*)\}\s*(<tool_call\|>|$)", RegexOptions.Singleline)]
+        [GeneratedRegex(@"<\|tool_call>\s*call:(?<name>[\w\-.]+)\{(?<body>(?>(?><\|""\|>.*?<\|""\|>)|[^<}])*)\}\s*(<tool_call\|>|$)", RegexOptions.Singleline)]
         private static partial Regex Call();
-        [GeneratedRegex(@"(?<name>\w+)\s*:\s*(?:<\|""\|>(?<text>.*?)<\|""\|>|\[(?<list>(?:<\|""\|>.*?<\|""\|>|[^\]<])*)\]|(?<plain>[^,<]*))", RegexOptions.Singleline)]
+        [GeneratedRegex(@"(?<name>\w+)\s*:\s*(?:<\|""\|>(?<text>.*?)<\|""\|>|\[(?<list>(?>(?><\|""\|>.*?<\|""\|>)|[^\]<])*)\]|(?<plain>[^,<]*))", RegexOptions.Singleline)]
         private static partial Regex Argument();
         [GeneratedRegex(@"<\|""\|>(?<text>.*?)<\|""\|>|[^,<]+", RegexOptions.Singleline)]
         private static partial Regex Item();

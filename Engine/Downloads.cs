@@ -13,6 +13,9 @@ record RemoteModel(string Id, long Downloads, int Likes, DateTimeOffset Updated,
 
 record RemoteFile(string Name, long Size);
 
+/// <summary>A download that will not work the next time either.</summary>
+sealed class RefusedException(string message) : IOException(message);
+
 /// <summary>Finds models on Hugging Face. Public models need no account.</summary>
 static class HuggingFace
 {
@@ -28,13 +31,15 @@ static class HuggingFace
         if (response.IsSuccessStatusCode) return response;
         var code = response.StatusCode;
         response.Dispose();
-        throw new IOException(code switch
+        var text = code switch
         {
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "This model asks for an account. Accept its terms on huggingface.co, make a token there, and put it in the environment variable HF_TOKEN.",
             HttpStatusCode.NotFound => "Hugging Face does not know this model.",
             HttpStatusCode.TooManyRequests => "Hugging Face asks to wait a moment.",
             _ => $"Hugging Face answered {(int)code}.",
-        });
+        };
+        // Being busy passes. A model that does not exist, or needs an account, stays that way.
+        throw (int)code is 429 or >= 500 ? new IOException(text) : new RefusedException(text);
     }
 
     static async Task<JsonDocument> Json(string address, CancellationToken cancel)
@@ -205,7 +210,8 @@ sealed class Downloads(Options options)
             OnChange?.Invoke(next);
             try { await Fetch(next, next.Cancel.Token); next.State = DownloadState.Done; }
             catch (OperationCanceledException) { next.State = DownloadState.Paused; }
-            catch (Exception e) when (e is IOException or HttpRequestException or UnauthorizedAccessException) { (next.Problem, next.State) = (e.Message, DownloadState.Failed); }
+            // Whatever it is: the next one in the row has to begin.
+            catch (Exception e) { (next.Problem, next.State) = (e.Message, DownloadState.Failed); }
             next.Speed = 0;
             OnChange?.Invoke(next);
         }
@@ -216,6 +222,7 @@ sealed class Downloads(Options options)
         Directory.CreateDirectory(Path.GetDirectoryName(d.Target)!);
         if (System.IO.File.Exists(d.Target)) return;
         var part = d.Target + ".part";
+        var reached = 0L;
         for (var attempt = 1; ; attempt++)
             try
             {
@@ -226,8 +233,9 @@ sealed class Downloads(Options options)
                     using var response = await HuggingFace.Get(HuggingFace.Address(d.Repository, d.File), d.Have > 0 ? d.Have : null, null, cancel);
                     if (response.StatusCode != HttpStatusCode.PartialContent) d.Have = 0;
                     d.Total = d.Have + (response.Content.Headers.ContentLength ?? throw new IOException("Hugging Face does not say how large it is."));
-                    var free = new DriveInfo(Path.GetPathRoot(d.Target)!).AvailableFreeSpace;
-                    if (d.Total - d.Have > free - (2L << 30)) throw new IOException($"there is not enough room on the disk ({free / (double)(1 << 30):F0} GB free)");
+                    // A folder on another PC does not say how much room it has.
+                    var free = Path.GetPathRoot(d.Target) is { } root && !root.StartsWith(@"\\") ? new DriveInfo(root).AvailableFreeSpace : long.MaxValue;
+                    if (d.Total - d.Have > free - (2L << 30)) throw new RefusedException($"there is not enough room on the disk ({free / (double)(1 << 30):F0} GB free)");
                     Files.WriteSafely(part + ".json", JsonSerializer.Serialize(new Note(d.Repository, d.File, d.Total)));
 
                     await using var output = new FileStream(part, d.Have > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20);
@@ -257,8 +265,14 @@ sealed class Downloads(Options options)
                 System.IO.File.Delete(part + ".json");
                 return;
             }
-            catch (InvalidDataException) { System.IO.File.Delete(part); throw new IOException("the file is not a model"); }
-            catch (Exception e) when (e is IOException or HttpRequestException && attempt < 5 && d.Have > 0 && !cancel.IsCancellationRequested && e.Message.Contains("connection"))
-            { await Task.Delay(TimeSpan.FromSeconds(attempt * 3), cancel); }
+            catch (InvalidDataException) { System.IO.File.Delete(part); throw new RefusedException("the file is not a model"); }
+            // A connection that breaks is normal for such large files. Every bit of progress gives new chances.
+            catch (Exception e) when (e is not RefusedException && e is (IOException or HttpRequestException) && !cancel.IsCancellationRequested)
+            {
+                if (d.Have > reached) (reached, attempt) = (d.Have, 1);
+                if (attempt >= 5) throw;
+                d.Speed = 0;
+                await Task.Delay(TimeSpan.FromSeconds(attempt * 3), cancel);
+            }
     }
 }

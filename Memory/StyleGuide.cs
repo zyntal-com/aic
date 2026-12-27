@@ -43,10 +43,18 @@ sealed class StyleGuide(Workspace workspace, bool withUser = true)
         return language;
     }).OrderBy(l => l.Name != "general").ThenBy(l => l.Title)];
 
-    static Dictionary<string, string> Read(string file)
+    readonly Dictionary<string, (DateTime Time, Dictionary<string, string> Choices)> _read = [];
+
+    /// <summary>The choices in a file. Asked for all the time, so it is only read again when it changed.</summary>
+    Dictionary<string, string> Read(string file)
     {
-        try { return File.Exists(file) ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file), Json) ?? [] : []; }
-        catch (JsonException) { return []; }
+        var time = File.GetLastWriteTimeUtc(file);   // long ago when it does not exist
+        if (_read.TryGetValue(file, out var known) && known.Time == time) return known.Choices;
+        Dictionary<string, string> choices;
+        try { choices = File.Exists(file) ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file), Json) ?? [] : []; }
+        catch (JsonException) { choices = []; }
+        _read[file] = (time, choices);
+        return choices;
     }
 
     public Choice Chosen(Language language, Option option)
@@ -64,12 +72,12 @@ sealed class StyleGuide(Workspace workspace, bool withUser = true)
         lock (_lock)
         {
             var file = here ? ProjectFile : UserFile;
-            var all = Read(file);
+            var all = new Dictionary<string, string>(Read(file));
             var key = $"{language.Name}.{option.Key}";
             // "free" for one project has to be written down, as it may overrule a choice for all projects.
             if (choice == option.Choices[0].Name && !here) all.Remove(key); else all[key] = choice;
             // Otherwise the choice for all projects would seem to do nothing here.
-            if (!here && Read(ProjectFile) is var own && own.Remove(key)) Files.WriteSafely(ProjectFile, JsonSerializer.Serialize(own, Json));
+            if (!here && new Dictionary<string, string>(Read(ProjectFile)) is var own && own.Remove(key)) Files.WriteSafely(ProjectFile, JsonSerializer.Serialize(own, Json));
             Files.WriteSafely(file, JsonSerializer.Serialize(all, Json));
         }
     }

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace AiCoding;
 
@@ -62,7 +63,7 @@ sealed class Options
     [About("Commands that are always refused, also in auto mode: everything that contains one of these.")]
     public string[] DeniedCommands { get; set; } = ["git push", "git reset --hard", "git clean", "format-volume", "shutdown", "restart-computer"];
     [About("Checks a file right after a worker changed it, by extension. {file} is the file. Mistakes go straight back to the worker. Skipped when the program is not installed. JSON, XML and PowerShell are always checked.")]
-    public Dictionary<string, string> Checks { get; set; } = new() { [".php"] = "php -l {file}", [".js"] = "node --check {file}", [".mjs"] = "node --check {file}", [".cjs"] = "node --check {file}", [".py"] = "python -c \"import sys,ast;ast.parse(open(sys.argv[1],encoding='utf-8').read(),sys.argv[1])\" {file}" };
+    public Dictionary<string, string> Checks { get; set; } = new() { [".php"] = "php -l {file}", [".js"] = "node --check {file}", [".mjs"] = "node --check {file}", [".cjs"] = "node --check {file}", [".py"] = "python -I -c \"import sys,ast;ast.parse(open(sys.argv[1],encoding='utf-8').read(),sys.argv[1])\" {file}" };
     [About("Formats a file right after a worker changed it, by extension. For example: \".css\": \"npx prettier --write {file}\"")]
     public Dictionary<string, string> Formatters { get; set; } = [];
     [About("MCP servers whose tools the workers can use. For example: \"docs\": { \"command\": \"C:\\\\tools\\\\docs-mcp.exe\", \"arguments\": [\"--stdio\"] }")]
@@ -114,7 +115,6 @@ sealed class Options
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    static string FilePath => Path.Combine(UserFolder, "options.json");
 
     /// <summary>The app's own folder: the nearest one above the program that holds the engine.</summary>
     public static string Home { get; } = FindHome();
@@ -124,6 +124,8 @@ sealed class Options
     /// replaces that. Whoever runs from the source keeps everything together.
     /// </summary>
     public static string UserFolder { get; } = File.Exists(Path.Combine(Home, "AiCoding.csproj")) ? Home : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AIC");
+
+    internal static string FilePath { get; set; } = Path.Combine(UserFolder, "options.json");   // tests use another
 
     /// <summary>The user's own version of a file of the app, which goes before the original.</summary>
     public static string OwnCopy(string name)
@@ -144,16 +146,32 @@ sealed class Options
         return AppContext.BaseDirectory;
     }
 
+    /// <summary>What went wrong with the file, to tell the user.</summary>
+    [JsonIgnore] public string Problem { get; private set; } = "";
+
+    // How every option stood in the file when it was last read or written.
+    readonly Dictionary<string, string> _inFile = [];
+    string? _modelForNow;
+
+    static PropertyInfo[] All { get; } = [.. typeof(Options).GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.GetCustomAttribute<JsonIgnoreAttribute>() == null)];
+    static string Write(PropertyInfo p, object? value) => JsonSerializer.Serialize(value, p.PropertyType, Json);
+
+    /// <summary>Uses a model this time, without changing the settings.</summary>
+    public void UseForNow(string model) => Model = _modelForNow = model;
+
     public static Options Load()
     {
         var options = new Options();
         if (File.Exists(FilePath))
-            try { options = JsonSerializer.Deserialize<Options>(File.ReadAllText(FilePath), Json) ?? options; }
+            try { options = Read() ?? options; }
             catch (JsonException e)
             {
                 File.Copy(FilePath, FilePath + ".broken", overwrite: true);
-                Console.Error.WriteLine($"options.json has a mistake ({e.Message}). Using the defaults; your version is kept as options.json.broken.");
+                options.Problem = $"options.json has a mistake ({e.Message}). The standard settings are used now; your version is kept as options.json.broken.";
             }
+        foreach (var p in All) options._inFile[p.Name] = Write(p, p.GetValue(options));
+        // Without -I, Python would run a file named ast.py of the project itself.
+        if (options.Checks.GetValueOrDefault(".py")?.StartsWith("python -c \"import sys,ast;") == true) options.Checks[".py"] = new Options().Checks[".py"];
         options.ParallelTasks = Math.Clamp(options.ParallelTasks, 1, 4);
         if (options.Changelog is not ("keep" or "dated")) options.Changelog = "off";
         if (!ThinkingLevels.Contains(options.Thinking)) options.Thinking = "auto";
@@ -164,14 +182,35 @@ sealed class Options
         return options;
     }
 
+    static Options? Read()
+    {
+        var options = JsonSerializer.Deserialize<Options>(File.ReadAllText(FilePath), Json);
+        if (options == null) return null;
+        // "null" for an option means nothing, so the standard one is used.
+        var standard = new Options();
+        foreach (var p in All) if (p.GetValue(options) == null) p.SetValue(options, p.GetValue(standard));
+        return options;
+    }
+
     public void Save()
     {
+        // Somebody else may have changed the file: the user in Notepad, or another aic. What was not changed here is taken from there.
+        Options? there = null;
+        try { if (File.Exists(FilePath)) there = Read(); } catch (Exception e) when (e is JsonException or IOException) { /* half written; ours is complete */ }
+        if (there != null)
+            foreach (var p in All)
+                if (_inFile.TryGetValue(p.Name, out var before) && Write(p, p.GetValue(this)) == before && Write(p, p.GetValue(there)) != before) p.SetValue(this, p.GetValue(there));
+        var model = Model;
+        if (_modelForNow != null && Model == _modelForNow) Model = there?.Model ?? new Options().Model;
+
         var text = new StringBuilder("{\n");
-        var properties = typeof(Options).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        var properties = All;
         foreach (var p in properties)
             text.Append($"  // {p.GetCustomAttribute<AboutAttribute>()?.Text}\n")
                 .Append($"  \"{JsonNamingPolicy.CamelCase.ConvertName(p.Name)}\": {JsonSerializer.Serialize(p.GetValue(this), p.PropertyType, Json)}{(p == properties[^1] ? "" : ",")}\n");
         Files.WriteSafely(FilePath, text.Append("}\n").ToString());
+        foreach (var p in All) _inFile[p.Name] = Write(p, p.GetValue(this));
+        Model = model;
     }
 }
 

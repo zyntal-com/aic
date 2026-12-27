@@ -15,7 +15,7 @@ sealed class Changelog(Workspace workspace, Options options)
     public static readonly string[] Kinds = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"];
     static readonly Lock Writing = new();
 
-    string FilePath => Path.Combine(workspace.Root, FileName);
+    string FilePath => workspace.Resolve(FileName, forWriting: true);   // refuses a link to somewhere else
     public string FileName => Directory.EnumerateFiles(workspace.Root, "*.md").Select(f => Path.GetFileName(f)!).FirstOrDefault(f => f.Equals("CHANGELOG.md", StringComparison.OrdinalIgnoreCase)) ?? "CHANGELOG.md";
 
     public bool IsOn => options.Changelog != "off";

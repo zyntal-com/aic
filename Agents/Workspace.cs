@@ -35,7 +35,10 @@ sealed class Workspace(string root)
         for (var part = full; part.Length > Root.Length; part = Path.GetDirectoryName(part)!)
             if ((File.Exists(part) || Directory.Exists(part)) && File.ResolveLinkTarget(part, returnFinalTarget: true) is { } target && !IsInside(target.FullName))
                 throw new ToolException($"{path} is a link to somewhere outside the project folder.");
-        if (forWriting && Relative(full).Split('/')[0].ToLowerInvariant() is ".git" or ".aicoding") throw new ToolException($"{path} is off limits.");
+// After the letter of the disk, a colon means a hidden part of a file or folder. No project needs that, and it is a way around the names below.
+        if (full.IndexOf(':', 2) >= 0) throw new ToolException($"\"{path}\" is not a valid path.");
+        // At any depth, as a project may hold other repositories, and also by the short name that Windows gives them.
+        if (forWriting && Relative(full).Split('/').Any(p => Regex.IsMatch(p, @"^(\.git|\.aicoding|git~\d+|aicodi~\d+)$", RegexOptions.IgnoreCase))) throw new ToolException($"{path} is off limits.");
         return full;
     }
 
@@ -50,13 +53,14 @@ sealed class Workspace(string root)
         var folders = new Stack<string>([Root]);
         while (folders.TryPop(out var folder))
         {
-            string[] files, below;
-            try { (files, below) = (Directory.GetFiles(folder), Directory.GetDirectories(folder)); }
+            FileSystemInfo[] found;
+            try { found = new DirectoryInfo(folder).GetFileSystemInfos(); }
             catch (Exception e) when (e is UnauthorizedAccessException or IOException) { continue; }
-            foreach (var file in files.Order(StringComparer.OrdinalIgnoreCase))
+            // Links are not followed, as they may lead out of the project. Files that OneDrive keeps online are no links.
+            var inside = found.Where(f => !f.Attributes.HasFlag(FileAttributes.ReparsePoint) || f is FileInfo && f.LinkTarget == null).ToList();
+            foreach (var file in inside.Where(f => f is FileInfo).Select(f => f.FullName).Order(StringComparer.OrdinalIgnoreCase))
                 if (filter == null || filter.IsMatch(Relative(file))) yield return file;
-            foreach (var next in below.OrderDescending(StringComparer.OrdinalIgnoreCase))
-                if (!Skipped.Contains(Path.GetFileName(next)) && !File.GetAttributes(next).HasFlag(FileAttributes.ReparsePoint)) folders.Push(next);
+            foreach (var next in inside.Where(f => f is DirectoryInfo && !Skipped.Contains(f.Name)).Select(f => f.FullName).OrderDescending(StringComparer.OrdinalIgnoreCase)) folders.Push(next);
         }
     }
 
@@ -109,12 +113,15 @@ sealed class FileSession(Workspace workspace, Action<string>? claim = null)
     /// <summary>Takes a file for this task, until the task is over.</summary>
     public void Claim(string full) => claim?.Invoke(full);
 
-    public IEnumerable<string> Changed => _changes.Where(c => !_temporary.Contains(c.Key) && !Same(c.Value.Before, c.Value.After)).Select(c => workspace.Relative(c.Key));
+    public IEnumerable<string> Changed { get { lock (Writing) return [.. _changes.Where(c => !_temporary.Contains(c.Key) && !Same(c.Value.Before, c.Value.After)).Select(c => workspace.Relative(c.Key))]; } }
 
     /// <summary>The lines of a file that were not there before this task.</summary>
     public IEnumerable<(int Number, string Text)> NewLines(string full)
     {
-        var old = _changes.TryGetValue(full, out var change) && change.Before != null ? Decode(change.Before, out _).ReplaceLineEndings("\n").Split('\n').ToHashSet() : [];
+        (byte[]? Before, byte[]? After) change;
+        bool known;
+        lock (Writing) known = _changes.TryGetValue(full, out change);
+        var old = known && change.Before != null ? Decode(change.Before, out _).ReplaceLineEndings("\n").Split('\n').ToHashSet() : [];
         return Decode(ReadShared(full), out _).ReplaceLineEndings("\n").Split('\n').Select((text, i) => (i + 1, text)).Where(l => !old.Contains(l.text));
     }
 

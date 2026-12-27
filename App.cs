@@ -48,8 +48,8 @@ sealed class App : IDisposable
         _sessions = new SessionStore(_workspace, options);
         _session = _sessions.Start();
         _screen = new Screen(interactive) { Tasks = TaskLines, Status = StatusLine, Mode = ModeLine, Header = Header, Suggest = Suggest, Pages = Pages, OnTyped = Remember };
-        _permissions = new Permissions(options, _screen.Ask, _screen.Interactive);
-        _screen.OnEscape = () => { if (_team?.Interrupt() != true && _team?.Tasks.Any(t => !t.IsOver) == true) Say("Workers go on. Use /stop to stop them.", Color.Dim); };
+        _permissions = new Permissions(options, _screen.Ask, _screen.Interactive, () => _git.IsPlain);
+        _screen.OnEscape = () => { if (_userCommand is { } mine) { try { mine.Cancel(); } catch (ObjectDisposedException) { } return; } if (_team?.Interrupt() != true && _team?.Tasks.Any(t => !t.IsOver) == true) Say("Workers go on. Use /stop to stop them.", Color.Dim); };
         _screen.OnSwitchMode = () => _permissions.Mode = (Mode)(((int)_permissions.Mode + 1) % 3);
         _commands = Commands();
         ApplyLook();
@@ -74,9 +74,9 @@ sealed class App : IDisposable
     List<Page> Pages()
     {
         if (_team is not { } team) return [];
-        return [new("coordinator", "coordinator", Color.Accent, () => [($"{(team.CoordinatorBusy ? Theme.Frame(Environment.TickCount64 / 1000.0) + " " + team.Activity.Doing : "listening")}", team.CoordinatorBusy ? Color.Busy : Color.Dim)], () => team.Coordinator.Recent(), Ask),
+        return [new("coordinator", "coordinator", Color.Accent, () => [($"{(team.CoordinatorBusy ? Theme.Frame(Environment.TickCount64 / 1000.0) + " " + team.Activity.Doing : "listening")}", team.CoordinatorBusy ? Color.Busy : Color.Dim)], team.Coordinator.Recent, Ask),
             .. team.Tasks.Reverse().Select(t => new Page($"{t.Id}", $"{(t.State switch { State.Done => "✓", State.Running => "●", State.Waiting => "○", _ => "✗" })} {t.Id} {t.Title}", Color.Task(t.Id),
-                () => Head(t), () => t.Agent?.Recent() ?? "\n── asked ──\n" + t.Instructions, text => { if (!team.Tell(t.Id, text)) Say($"Task {t.Id} is over, so it does not hear this: {text}", Color.Warning); }))];
+                () => Head(t), () => t.Agent?.Recent() ?? (0, () => "\n── asked ──\n" + t.Instructions, ""), text => { if (!team.Tell(t.Id, text)) Say($"Task {t.Id} is over, so it does not hear this: {text}", Color.Warning); }))];
 
         static IEnumerable<(string, string)> Head(WorkItem t)
         {
@@ -101,17 +101,27 @@ sealed class App : IDisposable
             file = first;
         }
         Say($"Loading {file.Name} ({file.SizeGb:F1} GB)...", Color.Dim);
-        _team?.Dispose();
+        var before = _team;
+        before?.Dispose();
         _engine?.Dispose();
         (_team, _engine) = (null, null);
         var clock = Stopwatch.StartNew();
         _engine = await Task.Run(() => new ModelEngine(file, _options, Team.LanesFor(_options)));
-        _team = NewTeam();
+        _team = NewTeam(before);
+        _loaded = Needs;
         Say($"Ready in {clock.Elapsed.TotalSeconds:F0} s: {_engine.ContextSize / 1024}k context, {_engine.VramGb:F1} GB of graphics memory, on {_engine.Device}.", Color.Dim);
         foreach (var warning in Warnings(_engine, _options)) Say(warning, Color.Warning);
     }
 
-    Team NewTeam() => new(_engine!, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers);
+    // Tasks of the team before stay, so that they can still be undone and committed.
+    Team NewTeam(Team? before) => new(_engine!, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers, before);
+
+    /// <summary>The team, for what needs one. Without a model there is none.</summary>
+    Team Working => _team ?? throw new InvalidOperationException("There is no model loaded. Choose one with /model, or change /settings.");
+
+    /// <summary>What the model was loaded with. When this changes, it has to be loaded again.</summary>
+    (string, int, string, int, int, double) Needs => (_options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.Temperature);
+    (string Model, int Context, string Precision, int Step, int Tasks, double Temperature) _loaded;
 
     public static IEnumerable<string> Warnings(ModelEngine engine, Options options)
     {
@@ -133,25 +143,30 @@ sealed class App : IDisposable
     }
 
     /// <param name="goOn">Go on with the last conversation in this folder.</param>
-    public async Task<int> Run(bool goOn = false)
+    /// <param name="name">Or with the one of this name.</param>
+    public async Task<int> Run(bool goOn = false, string? name = null)
     {
         _screen.LoadHistory(_sessions.History());
         // In the fixed layout the header already says all this.
         if (!_screen.Fixed) _screen.PrintPainted([.. Welcome(), "", Keys], Color.Accent);
+        if (_options.Problem != "") Say(_options.Problem, Color.Warning);
         await ConnectServers();
         if (_models.All().Count == 0 && !await FirstModel()) return 0;
-        await Load();
+        // A setting that does not work must not close the door to the settings.
+        try { await Load(); }
+        catch (Exception e) when (e is not OutOfMemoryException) { Say($"The model could not be loaded: {e.Message}\nChoose another one with /model, or a smaller context in /settings.", Color.Error); }
         _ = LookForUpdate();
         Say(_library.RulesFile() is { } rules ? $"Following {rules}." : "This project has no AGENTS.md yet. /init studies the project and writes one, which is then always read, and a README.md.", Color.Dim);
-        if (_sessions.All().FirstOrDefault() is { } last)
+        if (_team != null && (name == null ? _sessions.All().FirstOrDefault() : _sessions.All().FirstOrDefault(s => s.Name == name)) is { } last)
         {
             if (goOn || _options.ResumeAtStart) await GoOn(last);
             else Say($"Last time here, {When(last.Changed)}: \"{Cut(last.Summary().Title, 70)}\". /resume picks it up again.", Color.Dim);
         }
-        else if (goOn) Say("There is no earlier conversation in this folder.", Color.Dim);
+        else if (goOn && _team != null) Say("There is no earlier conversation in this folder.", Color.Dim);
         while (!_leaving && _screen.ReadLine() is { } line)
             try { await Handle(line); }
-            catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException or HttpRequestException or ToolException or UnauthorizedAccessException or LLama.Exceptions.RuntimeError) { Say(e.Message, Color.Error); }
+// One command that goes wrong is no reason to end everything that is going on.
+            catch (Exception e) when (e is not OutOfMemoryException) { Say(e.Message, Color.Error); }
         return 0;
     }
 
@@ -164,6 +179,8 @@ sealed class App : IDisposable
             Choose a model below, and press Enter on the first one in the list. It is about 7.5 GB, and the best in our tests for a card with 12 GB or more.
             Do you have .gguf models already? Then add their folder.
             """, Color.Accent);
+        // A download of the last time goes on by itself.
+        foreach (var d in _downloads.All.Where(d => d.State == DownloadState.Paused)) _downloads.Start(d.Repository, d.File, d.Total);
         while (_models.All().Count == 0)
         {
             if (_downloads.All.All(d => d.State is not (DownloadState.Busy or DownloadState.Waiting)))
@@ -173,9 +190,10 @@ sealed class App : IDisposable
                     case 1: _screen.OpenPanel("aic settings", new SettingsTabs(_options, _models, _style, _memory, _library, ApplyLook).Build, "Model"); break;
                     default: return false;
                 }
-            else await OpenModels("Downloads");
+            else if (_screen.Choose("Your model is on its way", [new("Wait for it", "", "aic starts by itself when it is here."), new("Look at the downloads"), new("Leave aic", "", "The download goes on by itself the next time.")]) is var choice && choice == 1) await OpenModels("Downloads");
+            else if (choice == 2) return false;
             if (_downloads.All.All(d => d.State is not (DownloadState.Busy or DownloadState.Waiting))) continue;
-            Say("aic starts by itself when the model is here. Esc goes back to the models; the download goes on where it was.", Color.Dim);
+            Say("aic starts by itself when the model is here. Esc shows what else you can do; the download goes on.", Color.Dim);
             while (_downloads.All.Any(d => d.State is DownloadState.Busy or DownloadState.Waiting))
             {
                 if (Console.KeyAvailable && Console.ReadKey(intercept: true).Key == ConsoleKey.Escape) break;
@@ -213,24 +231,24 @@ sealed class App : IDisposable
         await ConnectServers();
         await Load();
         await Handle(request);
-        while (!_team!.IsIdle) await Task.Delay(100);
+        while (!Working.IsIdle) await Task.Delay(100);
         await Task.Delay(300);
-        while (!_team.IsIdle) await Task.Delay(100);
-        return _team.Tasks.Any(t => t.State != State.Done) ? 1 : 0;
+        while (!Working.IsIdle) await Task.Delay(100);
+        return Working.CoordinatorFailed || Working.Tasks.Any(t => t.State != State.Done) ? 1 : 0;
     }
 
     async Task Handle(string line)
     {
-        if (line.StartsWith('!')) { await RunForUser(line[1..].Trim()); return; }
+        if (line.StartsWith('!')) { RunForUser(line[1..].Trim()); return; }
         if (Regex.Match(line, @"^/ ?([\w-]+)(?:\s+(.*))?$", RegexOptions.Singleline) is { Success: true } m)
         {
             var (name, rest) = (m.Groups[1].Value.ToLowerInvariant(), m.Groups[2].Value.Trim());
             if (_commands.FirstOrDefault(c => c.Name == name) is { } command) { await command.Run(rest); return; }
             if (_library.Find("commands", name) is { } custom)
             {
-                // A command may come with a project from somebody else, so it can never switch off the questions.
                 var text = custom.Text.Contains("$ARGUMENTS") ? custom.Text.Replace("$ARGUMENTS", rest) : custom.Text + (rest == "" ? "" : "\n\n" + rest);
-                if (custom.Get("mode") is { Length: > 0 } mode && Enum.TryParse<Mode>(mode, true, out var wanted) && wanted != Mode.Auto) _permissions.Mode = wanted;
+                // It never switches to auto, and one that came with the project can only make things safer: that may be from somebody else.
+                if (Enum.TryParse<Mode>(custom.Get("mode"), true, out var wanted) && (wanted == Mode.Plan || wanted == Mode.Build && !custom.FromProject)) _permissions.Mode = wanted;
                 Ask(text);
                 return;
             }
@@ -246,16 +264,38 @@ sealed class App : IDisposable
         if (files.Count > 0) text += $"\n\n(The user points at: {string.Join(", ", files)}. Read what matters of it.)";
         if (_shellOutput != "") text = $"{_shellOutput}\n\n{text}";
         _shellOutput = "";
-        _team!.Say(text);
+        Working.Say(text);
     }
 
-    async Task RunForUser(string command)
+    CancellationTokenSource? _userCommand;
+    (string Text, long Since) _userRuns;
+
+    /// <summary>Runs a command of the user in the background, so that the rest goes on. Esc stops it.</summary>
+    void RunForUser(string command)
     {
         if (command == "") return;
-        var (code, output) = await Shell.Run(command, _workspace.Root, 600, CancellationToken.None);
-        Say(output.TrimEnd() + (code == 0 ? "" : $"\n(exit code {code})"));
-        _shellOutput = $"(The user ran this command: {command}\nExit code {code}\n{Shell.Shorten(output, 8000)})";
+        if (_userCommand != null) { Say("Your previous command is still running. Esc stops it.", Color.Warning); return; }
+        var stop = _userCommand = new();
+        _userRuns = (command, Stopwatch.GetTimestamp());
+        InBackground(async () =>
+        {
+            try
+            {
+                var (code, output) = await Shell.Run(command, _workspace.Root, 600, stop.Token);
+                Say(output.TrimEnd() + (code == 0 ? "" : $"\n(exit code {code})"));
+                _shellOutput = $"(The user ran this command: {command}\nExit code {code}\n{Shell.Shorten(output, 8000)})";
+            }
+            catch (OperationCanceledException) { Say("Stopped.", Color.Dim); }
+            finally { _userCommand = null; stop.Dispose(); }
+        });
     }
+
+    /// <summary>For what takes long: the input goes on, and what goes wrong is said.</summary>
+    void InBackground(Func<Task> work) => _ = Task.Run(async () =>
+    {
+        try { await work(); }
+        catch (Exception e) when (e is not OutOfMemoryException) { Say(e.Message, Color.Error); }
+    });
 
     // ---- What the screen shows ----
 
@@ -269,6 +309,7 @@ sealed class App : IDisposable
     IEnumerable<(string Text, string Color)> TaskLines()
     {
         var download = _downloads.Current is { } d ? $"↓ {d.Name}  {d.Describe()}" : "";
+        if (_userCommand != null) download = $"$ {Cut(_userRuns.Text, 60)}  {Time(Stopwatch.GetElapsedTime(_userRuns.Since))}, Esc stops it{(download == "" ? "" : $"   {download}")}";
         if (_team is not { } team || _engine is not { } engine || team.IsIdle && _busySince == 0)
         {
             if (download != "") yield return (download, Color.Accent);
@@ -381,7 +422,7 @@ sealed class App : IDisposable
     {
         Task Done(Action action) { action(); return Task.CompletedTask; }
         IEnumerable<Suggestion> TaskIds() => _team?.Tasks.Select(t => new Suggestion($"{t.Id}", $"{t.Id}", t.Title)) ?? [];
-        WorkItem Chosen(string rest) => (int.TryParse(rest, out var id) ? _team!.Tasks.FirstOrDefault(t => t.Id == id) : rest == "" ? _team!.Tasks.LastOrDefault(t => t.State != State.Waiting) : null)
+        WorkItem Chosen(string rest) => (int.TryParse(rest, out var id) ? Working.Tasks.FirstOrDefault(t => t.Id == id) : rest == "" ? Working.Tasks.LastOrDefault(t => t.State != State.Waiting) : null)
             ?? throw new ToolException("There is no such task. /tasks shows them.");
         return
         [
@@ -410,7 +451,7 @@ sealed class App : IDisposable
             new("plan", "[request]", "Plan mode: study and plan, change nothing", r => Done(() => { SetMode(Mode.Plan); if (r != "") Ask(r); })),
             new("go", "", "Carry out the plan", r => Done(() =>
             {
-                if (_team!.Plan is not { } plan) { Say("There is no plan yet. Start with /plan and what you want.", Color.Warning); return; }
+                if (Working.Plan is not { } plan) { Say("There is no plan yet. Start with /plan and what you want.", Color.Warning); return; }
                 if (_permissions.Mode == Mode.Plan) SetMode(Mode.Build);
                 Ask($"I approve this plan. Carry it out now.{(r == "" ? "" : $" But: {r}")}\n\n{plan}");
             })),
@@ -423,20 +464,20 @@ sealed class App : IDisposable
             new("tell", "task text", "Tell a running worker something", r => Done(() =>
             {
                 if (Regex.Match(r, @"^(\d+)\s+(.+)$", RegexOptions.Singleline) is not { Success: true } m) Say("For example: /tell 2 use PDO instead of mysqli", Color.Warning);
-                else Say(_team!.Tell(int.Parse(m.Groups[1].Value), m.Groups[2].Value) ? "It hears this after its current step." : "That task is not running.", Color.Dim);
+                else Say(int.TryParse(m.Groups[1].Value, out var task) && Working.Tell(task, m.Groups[2].Value) ? "It hears this after its current step." : "That task is not running.", Color.Dim);
             }), TaskIds),
             new("stop", "[task]", "Stop one task, or everything", r => Done(() =>
             {
-                if (r != "" && r != "all") { Say(int.TryParse(r, out var id) && _team!.Stop(id) ? "Stopping." : "That task is not running.", Color.Dim); return; }
-                _team!.Interrupt();
-                foreach (var task in _team.Tasks) _team.Stop(task.Id);
+                if (r != "" && r != "all") { Say(int.TryParse(r, out var id) && Working.Stop(id) ? "Stopping." : "That task is not running.", Color.Dim); return; }
+                Working.Interrupt();
+                foreach (var task in Working.Tasks) Working.Stop(task.Id);
                 Say("Stopping everything.", Color.Dim);
             }), TaskIds),
             new("undo", "[task]", "Put back the files that a task changed", r => Done(() => Swap(Chosen(r), true)), TaskIds),
             new("redo", "[task]", "Take back an undo", r => Done(() => Swap(Chosen(r), false)), TaskIds),
             new("stats", "", "This PC: processor, memory, graphics card and disk", _ => Done(() => { if (_stats?.Meters.Count > 0) _screen.PrintPainted([.. _stats.Describe()], Color.Accent); else Say("The meters are off. Turn them on in /settings, tab Look.", Color.Dim); })),
             new("diff", "[file]", "What changed since the last commit", async r => ShowDiff(await _git.Look("diff", r == "" ? null : r.TrimStart('@')))),
-            new("commit", "[message]", "Commit the files of the work; without a message the AI writes one", r => Commit(r, false)),
+            new("commit", "[message]", "Commit the files of the work; without a message the AI writes one", r => Done(() => InBackground(() => Commit(r, false)))),
             new("changelog", "[on, off, dated or release 1.2.0]", "Always write changes to CHANGELOG.md", r => r == "" ? OpenSettings("Git & docs", "Documents") : Done(() => SetChangelog(r)), () => new[] { "on", "off", "dated", "release" }.Select(l => new Suggestion(l, l))),
             new("memory", "", "What is remembered about you and this project", _ => Done(ShowMemory)),
             new("remember", "text", "Remember a wish for all your projects (start with \"project:\" for only this one)", r => Done(() =>
@@ -451,13 +492,13 @@ sealed class App : IDisposable
             new("sessions", "", "The conversations in all your project folders", _ => Done(ShowSessions)),
             new("compact", "", "Summarise the conversation to free context", async _ =>
             {
-                if (!_team!.IsIdle) { Say("Wait until everything is finished.", Color.Warning); return; }
+                if (!Working.IsIdle) { Say("Wait until everything is finished.", Color.Warning); return; }
                 var before = _engine!.Used;
-                await _team.Compact();
+                await Working.Compact();
                 Say($"From {before / 1000.0:F1}k to {_engine.Used / 1000.0:F1}k tokens.", Color.Dim);
             }),
             new("status", "", "The model, its memory use and the settings that matter", _ => Done(ShowStatus)),
-            new("update", "", "Install the newest version of aic", _ => Update()),
+            new("update", "", "Install the newest version of aic", _ => Done(() => InBackground(() => Update()))),
             new("exit", "", "Leave", _ => Done(() => _leaving = true)),
         ];
     }
@@ -471,7 +512,7 @@ sealed class App : IDisposable
     void Help()
     {
         _screen.PrintBox("commands", string.Join('\n', _commands.Select(c => (Name: $"/{c.Name} {c.Hint}", c.Description)).Concat(_library.All("commands").Select(c => (Name: "/" + c.Name, Description: c.Get("description")))).OrderBy(c => c.Name)
-            .Select(c => $"{(c.Name.Length > 24 ? c.Name[..c.Name.IndexOf(' ')] : c.Name),-25}{c.Description}")), Color.Accent);
+            .Select(c => $"{(c.Name.Length > 24 && c.Name.Contains(' ') ? c.Name[..c.Name.IndexOf(' ')] : c.Name),-25}{c.Description}")), Color.Accent);
         Say("""
 
               @file                  point at a file; loose letters are enough
@@ -507,18 +548,26 @@ sealed class App : IDisposable
         if (tabs.Chosen is { } chosen && chosen.Path != _engine?.File.Path) await Use(chosen);
     }
 
+    /// <summary>Loads the model with the settings of now. When that does not work, the ones that did work come back.</summary>
+    async Task LoadOrGoBack()
+    {
+        var worked = _loaded;
+        try { await Load(); }
+        catch (Exception e) when (e is not OutOfMemoryException && worked.Model != null && Needs != worked)
+        {
+            Say($"This does not work: {e.Message}\nGoing back to the settings before.", Color.Error);
+            (_options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.Temperature) = worked;
+            _options.Save();
+            await Load();
+        }
+    }
+
     async Task Use(ModelFile file)
     {
         if (!Free()) return;
-        var before = _options.Model;
         _options.Model = file.Name;
-        try { await Load(); _options.Save(); }
-        catch (Exception e) when (before != file.Name && e is not OutOfMemoryException)
-        {
-            Say($"{file.Name} does not work: {e.Message}\nGoing back to the previous model.", Color.Error);
-            _options.Model = before;
-            await Load();
-        }
+        await LoadOrGoBack();
+        _options.Save();
     }
 
     void DownloadChanged(Download d)
@@ -548,20 +597,20 @@ sealed class App : IDisposable
     async Task Commit(string message, bool sure)
     {
         if (!_git.IsRepository) { Say("This project is not a git repository. Start one with: !git init", Color.Warning); return; }
-        if (_team!.Tasks.Any(t => !t.IsOver)) { Say("Tasks are still running.", Color.Warning); return; }
+        if (Working.Tasks.Any(t => !t.IsOver)) { Say("Tasks are still running.", Color.Warning); return; }
         var open = await _git.Uncommitted();
-        var work = _team.ToCommit().Where(open.Contains).ToArray();
+        var work = Working.ToCommit().Where(open.Contains).ToArray();
         var files = work.Length > 0 ? work : [.. open];
         if (files.Length == 0) { Say("There is nothing to commit.", Color.Dim); return; }
         if (message == "")
         {
             Say("Writing a message...", Color.Dim);
-            message = await _team.CommitMessage(await _git.Diff(files) is { Length: > 0 } diff ? diff : $"New files: {string.Join(", ", files)}", await _git.RecentMessages());
+            message = await Working.CommitMessage(await _git.Diff(files) is { Length: > 0 } diff ? diff : $"New files: {string.Join(", ", files)}", await _git.RecentMessages());
         }
-        var mixed = files.Where(_team.ChangedBefore.Contains).ToArray();
+        var mixed = files.Where(Working.ChangedBefore.Contains).ToArray();
         if (!sure || mixed.Length > 0)
         {
-            var question = $"Commit {files.Length} files?\n{string.Join('\n', files.Take(10).Select(f => $"  {f}"))}{(files.Length > 10 ? "\n  ..." : "")}{(mixed.Length > 0 && work.Length > 0 ? $"\nNote: you had changes of your own in {string.Join(", ", mixed)}. They go along." : "")}\n\n{message}";
+            var question = $"{message}\n\nCommit {files.Length} files with this message?\n{string.Join('\n', files.Take(10).Select(f => $"  {f}"))}{(files.Length > 10 ? $"\n  and {files.Length - 10} more" : "")}{(mixed.Length > 0 && work.Length > 0 ? $"\nNote: you had changes of your own in {string.Join(", ", mixed)}. They go along." : "")}";
             // Outside of the input loop, as that is what reads the answer.
             _ = Task.Run(async () =>
             {
@@ -571,7 +620,7 @@ sealed class App : IDisposable
                     if (answer == "Do not commit") { Say("Not committed.", Color.Dim); return; }
                     await Finish(answer == "Commit" ? message : answer);
                 }
-                catch (Exception e) when (e is InvalidOperationException or IOException) { Say(e.Message, Color.Error); }
+                catch (Exception e) when (e is not OutOfMemoryException) { Say(e.Message, Color.Error); }
             });
             return;
         }
@@ -580,7 +629,7 @@ sealed class App : IDisposable
         async Task Finish(string text)
         {
             var made = await _git.Commit(files, text);
-            _team!.Committed();
+            Working.Committed();
             Say($"Committed: {made}", Color.Good);
         }
     }
@@ -588,7 +637,7 @@ sealed class App : IDisposable
     /// <summary>When the work is done, and the settings say so.</summary>
     async Task CommitAfterWork()
     {
-        try { if (_options.GitCommits != "off" && _screen.Interactive && _team!.ToCommit().Length > 0 && _team.Tasks.All(t => t.State == State.Done || t.Committed)) await Commit("", _options.GitCommits == "auto"); }
+        try { if (_options.GitCommits != "off" && _screen.Interactive && Working.ToCommit().Length > 0 && Working.Tasks.All(t => t.State == State.Done || t.Committed || !t.Files.Changed.Any())) await Commit("", _options.GitCommits == "auto"); }
         catch (Exception e) when (e is InvalidOperationException or IOException or OperationCanceledException) { Say(e.Message, Color.Error); }
     }
 
@@ -613,14 +662,14 @@ sealed class App : IDisposable
 
     void ShowTasks()
     {
-        if (_team!.Tasks.Length == 0) Say("No tasks yet.", Color.Dim);
-        foreach (var t in _team.Tasks) _screen.PrintBox($"task {t.Id}", $"  {t.State.ToString().ToLowerInvariant(),-8} {t.Clock.Elapsed:m\\:ss}  {t.Role.Name}: {t.Title}{string.Concat(t.Files.Changed.Select(f => $"\n     {f}"))}{string.Concat((t.Toolbox?.Plan ?? []).Select((p, i) => $"\n     {p.Mark(false)} {i + 1}. {p.Shown}"))}", Color.Task(t.Id));
+        if (Working.Tasks.Length == 0) Say("No tasks yet.", Color.Dim);
+        foreach (var t in Working.Tasks) _screen.PrintBox($"task {t.Id}", $"  {t.State.ToString().ToLowerInvariant(),-8} {t.Clock.Elapsed:m\\:ss}  {t.Role.Name}: {t.Title}{string.Concat(t.Files.Changed.Select(f => $"\n     {f}"))}{string.Concat((t.Toolbox?.Plan ?? []).Select((p, i) => $"\n     {p.Mark(false)} {i + 1}. {p.Shown}"))}", Color.Task(t.Id));
     }
 
     void Swap(WorkItem task, bool undo)
     {
         if (!task.IsOver) { Say("This task is still working. Stop it first.", Color.Warning); return; }
-        var (restored, skipped) = _team!.Swap(task, undo);
+        var (restored, skipped) = Working.Swap(task, undo);
         Say(restored.Count == 0 && skipped.Count == 0 ? "Nothing to change back." : $"{(undo ? "Undid" : "Redid")} task {task.Id}: {string.Join(", ", restored)}", Color.Dim);
         if (skipped.Count > 0) Say($"Left alone, because they were changed again later: {string.Join(", ", skipped)}", Color.Warning);
         if (restored.Count > 0) _shellOutput = $"(The user {(undo ? "undid" : "redid")} the changes of task {task.Id} in: {string.Join(", ", restored)})";
@@ -660,9 +709,14 @@ sealed class App : IDisposable
     {
         if (!Free()) return;
         _session = session;
-        _team!.Dispose();
-        for (var i = 0; i < Team.LanesFor(_options); i++) await _engine!.Clear(_engine[i]);
-        _team = NewTeam();
+        // Settings that were changed while work was going on count from now.
+        if (_team == null || Needs != _loaded) await LoadOrGoBack();
+        else
+        {
+            _team.Dispose();
+            for (var i = 0; i < Team.LanesFor(_options); i++) await _engine!.Clear(_engine[i]);
+            _team = NewTeam(_team);
+        }
         Say(text, Color.Dim);
     }
 
@@ -705,7 +759,7 @@ sealed class App : IDisposable
         if (chosen < 0) return;
         // The agents may only work in the folder where aic was started, so this one needs its own window.
         if (all[chosen].Folder.Equals(_workspace.Root, StringComparison.OrdinalIgnoreCase)) Say("That one is in this folder: use /resume.", Color.Dim);
-        else Say($"That conversation belongs to another folder. Open it in a new terminal with:\n  aic \"{all[chosen].Folder}\" --resume", Color.Accent);
+        else Say($"That conversation belongs to another folder. Open it in a new terminal with:\n  aic \"{all[chosen].Folder}\" --resume \"{all[chosen].Name}\"", Color.Accent);
     }
 
     // ---- Settings ----
@@ -714,15 +768,14 @@ sealed class App : IDisposable
     async Task OpenSettings(string tab = "", string group = "")
     {
         // What the model itself depends on, and what the coordinator was told when it started.
-        string Model() => JsonSerializer.Serialize(new object[] { _options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.Temperature });
         string Coordinator() => JsonSerializer.Serialize(new object[] { _options.Compression, _options.CompressAt, _options.Questions, _options.ThinkingOf("coordinator") });
-        var (model, coordinator) = (Model(), Coordinator());
+        var coordinator = Coordinator();
         var tabs = new SettingsTabs(_options, _models, _style, _memory, _library, ApplyLook);
         _screen.OpenPanel("aic settings", tabs.Build, tab, group);
         ApplyLook();
-        if (model == Model() && coordinator == Coordinator()) return;
-        if (!_team!.IsIdle) { Say("Saved. A part of it counts after /new or a restart, as work is going on now.", Color.Dim); return; }
-        if (model != Model()) await Load(); else await Restart(_session, "The coordinator starts again with the new settings, and still knows the conversation.");
+        if (_team != null && Needs == _loaded && coordinator == Coordinator()) return;
+        if (_team?.IsIdle == false) { Say("Saved. A part of it counts after /new or a restart, as work is going on now.", Color.Dim); return; }
+        if (_team == null || Needs != _loaded) await LoadOrGoBack(); else await Restart(_session, "The coordinator starts again with the new settings, and still knows the conversation.");
     }
 
     IEnumerable<string> ThinkingRoles() => _library.All("roles").Select(r => r.Name).Prepend("coordinator");
@@ -743,7 +796,7 @@ sealed class App : IDisposable
         Say($"Thinking: {string.Join(", ", ThinkingRoles().Select(r => $"{r} {_options.ThinkingOf(r)}"))}. Counts from the next task.", Color.Dim);
         // The coordinator has one long conversation, which has to begin again for this.
         if (_options.ThinkingOf("coordinator") == before) return;
-        if (_team!.IsIdle) await Restart(_session, "The coordinator starts again with this, and still knows the conversation."); else Say("For the coordinator it counts after /new or a restart, as work is going on now.", Color.Dim);
+        if (Working.IsIdle) await Restart(_session, "The coordinator starts again with this, and still knows the conversation."); else Say("For the coordinator it counts after /new or a restart, as work is going on now.", Color.Dim);
     }
 
     async Task OpenStyle(string wanted)

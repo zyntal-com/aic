@@ -24,6 +24,8 @@ sealed class WorkPlan
     /// <returns>What the worker should know, and what is new for the user.</returns>
     public (string Answer, List<string> News) Update(string text)
     {
+        // Other ways to write the same marks.
+        text = Regex.Replace(Regex.Replace(text, @"\[\]", "[ ]"), "\\[[✓✔✅]\\]", "[x]");
         // Some models write all steps behind each other.
         text = Regex.Replace(text, @"(?<=\S)\s+(?=(\d+[.)]\s*)?\[[ ~xX-]\]\s)", "\n");
         var sent = Regex.Matches(text, @"^\s*(?:[-*]\s+)?(?:(\d+)[.)])?\s*\[([ ~xX-])\]\s*(?:(\d+)[.)]\s*)?(.+)$", RegexOptions.Multiline).Select(m => Read(m)).ToList();

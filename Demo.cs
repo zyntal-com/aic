@@ -26,8 +26,8 @@ static class Demo
             Status = room => ($"{Color.Dim}demo · 12k of 256k · /exit leaves", stats?.Line(room - 34) ?? ""),
             Header = width => [.. Frame.Box("", [$"{Theme.Gradient("▄▀█ █ █▀▀", Theme.Current.Busy, Theme.Current.Accent, 11)}   your team of programmers", $"{Theme.Gradient("█▀█ █ █▄▄", Theme.Current.Busy, Theme.Current.Accent, 11)}   {Color.Dim}a demonstration, without a model"], width, Color.Accent)],
             Mode = () => ("build", Color.Good),
-            Suggest = before => before.StartsWith('/') && !before.Contains(' ') ? [.. new[] { ("/exit", "Leave"), ("/ask", "Show a question"), ("/theme", "Choose colours"), ("/layout", "Fixed or flowing"), ("/may", "Show a request for permission") }.Where(c => c.Item1.StartsWith(before)).Select(c => new Suggestion(c.Item1, c.Item1, c.Item2))] : [],
-            Pages = () => [new("1", "● 1 Alarm app", Color.Task(1), () => [("writing · coder · step 4 · 6.6k context", Color.Busy), .. Plan()], () => code + source[..Math.Min(source.Length, (int)(Seconds() * 300))], _ => { })],
+            Suggest = before => before.StartsWith('/') && !before.Contains(' ') ? [.. new[] { ("/exit", "Leave"), ("/ask", "Show a question"), ("/theme", "Choose colours"), ("/layout", "Fixed or flowing"), ("/may", "Show a request for permission"), ("/long", "The same for a long command") }.Where(c => c.Item1.StartsWith(before)).Select(c => new Suggestion(c.Item1, c.Item1, c.Item2))] : [],
+            Pages = () => [new("1", "● 1 Alarm app", Color.Task(1), () => [("writing · coder · step 4 · 6.6k context", Color.Busy), .. Plan()], () => (1, () => "", code + source[..Math.Min(source.Length, (int)(Seconds() * 300))]), _ => { })],
         };
         screen.Fixed = options.Layout != "flowing";
         using var watching = stats = new SystemStats(options, [Environment.CurrentDirectory], text => screen.PrintBox("almost full", text, Color.Error));
@@ -43,6 +43,7 @@ static class Demo
             {
                 case "/ask": _ = screen.Ask("Which storage should the notes use?", [("JSON file", "simple, no packages"), ("SQLite", "for searching and large amounts")], default); break;
                 case "/may": _ = screen.Ask("Task 1 wants to run: dotnet run --project src/Tools", default); break;
+                case "/long": _ = screen.Ask("Task 1 wants to run: " + string.Join('\n', Enumerable.Range(1, 30).Select(i => $"Write-Output {i}")) + "\nRemove-Item C:\\important -Recurse", default); break;
                 case "/layout": screen.Fixed = !screen.Fixed; break;
                 case "/theme":
                     var at = screen.Choose("Theme", [.. Theme.All.Select(t => new MenuItem(t.Name, t.Description, "The colours change while you choose."))], 0, i => Theme.Use(Theme.All[i].Name));

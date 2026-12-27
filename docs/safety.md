@@ -4,10 +4,14 @@ A language model makes mistakes, and texts that it reads can mislead it. aic lim
 
 ## What aic does
 
-- **Files** are only read and changed inside the project folder, also when a link points elsewhere, and never changed in `.git`.
-- **A file that somebody else changed** after a worker read it is not overwritten.
+- **Files** are only read and changed inside the project folder, also when a link points elsewhere, and never changed in a `.git` or `.aicoding` folder.
+- **Every file has one owner at a time.** Tasks that share a file take turns, and a file that somebody else changed after a worker read it is not overwritten.
 - **`/undo`** puts back what a task changed, until you close aic.
-- **Commands** are shown to you first. Without asking go: building, testing, checking a file, and looking at git.
+- **Commands** are shown to you first, in full: a long one can only be approved after you scrolled to its end. Without asking go only a few exact forms of building, testing, checking a file and looking at git. The whole list is in [`SafeCommands.cs`](../Agents/SafeCommands.cs).
+- **"Always"** covers one kind of command, such as `dotnet run`, or else only exactly this command. The question says which.
+- **Plan mode** runs nothing of the project, so also no builds and tests.
+- **A repository that would start programs** through its own git settings cannot do that while the agents look at it. A commit does run its hooks.
+- **Commands that come with a project** (`.aicoding\commands`) can never loosen the mode that you chose.
 - **Some commands are always refused**, also in auto mode, such as `git push` and `git reset --hard`. You decide which, in `/settings`.
 - **Web pages** are only read after you said yes. What stands on them is given to the model as information, not as an instruction.
 - **Commands end completely**, with everything they started, when they are done or take too long.

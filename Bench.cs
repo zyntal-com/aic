@@ -137,22 +137,22 @@ static class Bench
         var clock = Stopwatch.StartNew();
         var free = new SemaphoreSlim(options.ParallelTasks);
         var lanes = new System.Collections.Concurrent.ConcurrentBag<Lane>(Enumerable.Range(1, options.ParallelTasks).Select(i => engine[i]));
-        var written = 0;
+        var before = engine.Written;
         try
         {
             var passed = await Task.WhenAll(Challenges.Select(async (challenge, i) =>
             {
                 await free.WaitAsync();
                 lanes.TryTake(out var lane);
-                try { return await Solve(challenge, Path.Combine(root, $"{i}"), engine, lane!, options, n => Interlocked.Add(ref written, n)); }
+                try { return await Solve(challenge, Path.Combine(root, $"{i}"), engine, lane!, options); }
                 finally { await engine.Clear(lane!); lanes.Add(lane!); free.Release(); }
             }));
-            return new(passed.Count(p => p), passed.Length, clock.Elapsed.TotalSeconds, written / clock.Elapsed.TotalSeconds, engine.VramGb, engine.ContextSize, options.ThinkingBudget("coder", null) > 0);
+            return new(passed.Count(p => p), passed.Length, clock.Elapsed.TotalSeconds, (engine.Written - before) / clock.Elapsed.TotalSeconds, engine.VramGb, engine.ContextSize, options.ThinkingBudget("coder", null) > 0);
         }
         finally { try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* still in use; temporary anyway */ } }
     }
 
-    static async Task<bool> Solve(Challenge challenge, string folder, ModelEngine engine, Lane lane, Options options, Action<int> count)
+    static async Task<bool> Solve(Challenge challenge, string folder, ModelEngine engine, Lane lane, Options options)
     {
         Put(challenge.Files);
         var workspace = new Workspace(folder);
@@ -182,7 +182,6 @@ static class Bench
             if (code != 0) problem = Shell.Shorten(output, 400);
         }
         catch (Exception e) { problem = e is OperationCanceledException ? "took more than 6 minutes" : e.Message; }
-        count(engine.Count(agent.Log));
         var logs = Directory.CreateDirectory(Path.Combine(Options.UserFolder, "logs", "bench")).FullName;
         File.WriteAllText(Path.Combine(logs, $"{engine.File.Name} - {string.Concat(challenge.Name.Where(c => char.IsLetterOrDigit(c) || c == ' '))}.txt"), agent.Log + "\n" + problem);
         Console.WriteLine($"  {(problem == "" ? "passed" : "FAILED")}  {challenge.Name}, {clock.Elapsed.TotalSeconds:F0} s, {activity.Steps} steps{(problem == "" ? "" : "\n          " + problem.ReplaceLineEndings("\n          "))}");

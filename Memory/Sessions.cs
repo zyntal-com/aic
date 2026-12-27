@@ -40,7 +40,6 @@ sealed class SessionStore
         // The name is for people; the code behind it keeps two folders with the same name apart.
         var name = Regex.Replace(Path.GetFileName(workspace.Root) is { Length: > 0 } last ? last : "drive", @"[^\w\-.]", "_");
         Folder = Path.Combine(_root, $"{(name.Length > 40 ? name[..40] : name)}-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(workspace.Root.ToLowerInvariant())))[..8].ToLowerInvariant()}");
-        try { Import(workspace); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* the old files stay where they are */ }
     }
 
     void Prepare()
@@ -112,24 +111,6 @@ sealed class SessionStore
                 // A line that was only half written when the PC stopped is left out.
                 try { if (JsonSerializer.Deserialize<T>(line, Json) is { } item) items.Add(item); } catch (JsonException) { }
         return items;
-    }
-
-    /// <summary>Earlier versions kept the conversations as text in the project itself.</summary>
-    void Import(Workspace workspace)
-    {
-        var old = Path.Combine(workspace.DataFolder, "sessions");
-        if (!Directory.Exists(old)) return;
-        foreach (var file in Directory.GetFiles(old, "*.md"))
-        {
-            var target = Path.Combine(Folder, "sessions", Path.GetFileNameWithoutExtension(file) + ".jsonl");
-            if (File.Exists(target)) continue;
-            Prepare();
-            var time = new DateTimeOffset(File.GetLastWriteTime(file));
-            Append(target, new SessionHead(_workspace, time));
-            foreach (var part in Regex.Split(File.ReadAllText(file).ReplaceLineEndings("\n"), @"^### (?=(?:User|Assistant|Plan|Task \d+ \(|Report of task \d+))", RegexOptions.Multiline).Skip(1))
-                if (part.Split('\n', 2) is [var who, var text]) Append(target, new SessionEntry(time, who.Trim(), text.Trim()));
-            File.SetLastWriteTime(target, time.DateTime);
-        }
     }
 }
 

@@ -565,7 +565,7 @@ public sealed class Tests : IDisposable
         var (workspace, options) = (new Workspace(_root), new Options { ModelFolders = [_root] });
         var tabs = new SettingsTabs(options, new Models(options), new StyleGuide(workspace, withUser: false), new LongTermMemory(workspace, withUser: false), new Library(workspace), () => { });
         var built = tabs.Build();
-        Assert.Equal(typeof(Options).GetProperties(BindingFlags.Public | BindingFlags.Instance).Select(p => p.Name).Order(), tabs.Covered.Order());
+        Assert.Equal(typeof(Options).GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.GetCustomAttribute<System.Text.Json.Serialization.JsonIgnoreAttribute>() == null).Select(p => p.Name).Order(), tabs.Covered.Order());
         foreach (var setting in built.SelectMany(t => t.Groups).SelectMany(g => g.Settings))
         {
             Assert.NotEqual("", setting.Description);
@@ -607,18 +607,6 @@ public sealed class Tests : IDisposable
         Assert.Empty(store.History());
         foreach (var t in (string[])["one", "two\nlines", "one", "/help"]) store.Remember(t);
         Assert.Equal(["two\nlines", "one", "/help"], store.History());
-    }
-
-    [Fact]
-    public void Old_conversations_are_taken_along()
-    {
-        var old = Directory.CreateDirectory(Path.Combine(_root, ".aicoding", "sessions")).FullName;
-        File.WriteAllText(Path.Combine(old, "2026-12-27 17.26.01.md"), "### User\nMake a clock\n\n### Task 1 (coder)\nClock\n\n### Assistant\nIt is there.\n### Not a message\n\n");
-        var options = new Options { SessionFolder = Path.Combine(_root, "store") };
-        _ = new SessionStore(new Workspace(_root), options);
-        var session = Assert.Single(new SessionStore(new Workspace(_root), options).All());
-        Assert.Equal(["User", "Task 1 (coder)", "Assistant"], session.Entries.Select(e => e.Who));
-        Assert.EndsWith("### Not a message", session.Entries[2].Text);
     }
 
     [Fact]
@@ -766,5 +754,281 @@ public sealed class Tests : IDisposable
         Assert.Equal(_root, Updater.FindInstallation(Path.Combine(_root, "current")));
         Assert.Null(Updater.FindInstallation(Path.Combine(_root, "bin", "Release")));
         Assert.Null(Updater.Installation);   // the tests run from the source
+    }
+
+    // ---- Found in the audit of December 2026 ----
+
+    [Theory]
+    [InlineData(@"git status | findstr\evil.ps1")]                       // runs a script of the project
+    [InlineData("git status | findstr /n .* C:\\Users\\x\\secret.txt")]     // reads outside the project
+    [InlineData("git status | findstr x secret.txt")]
+    [InlineData("node --check --require ./evil.js x.js")]
+    [InlineData("dotnet build x.csproj -p:PreBuildEvent=whoami")]
+    [InlineData("dotnet build /p:PreBuildEvent=whoami")]
+    [InlineData("dotnet test C:\\elsewhere\\evil.csproj")]
+    [InlineData("dotnet test ..\\other")]
+    [InlineData("git log --out\"put\"=file")]
+    [InlineData("git diff --no-index NUL C:\\secret.txt")]
+    [InlineData("python -m pytest \\\\host\\share\\t.py")]
+    [InlineData("npm test --script-shell=./evil.cmd")]
+    [InlineData("npm run build -- x")]
+    [InlineData("php -l -d extension=evil.dll a.php")]
+    [InlineData("npx tsc --noEmit")]                                     // would download it when it is not there
+    [InlineData("dotnet build 'x")]
+    public async Task What_looks_harmless_but_is_not_asks_first(string command)
+    {
+        var asked = false;
+        await new Permissions(new Options(), (_, _) => { asked = true; return Task.FromResult(Answer.Yes); }).Demand("t", "command", command, default);
+        Assert.True(asked);
+        await Assert.ThrowsAsync<ToolException>(() => new Permissions(new Options(), (_, _) => Task.FromResult(Answer.Yes)) { Mode = Mode.Plan }.Demand("t", "command", command, default));
+    }
+
+    [Theory]
+    [InlineData("dotnet test tests -c Release --nologo --filter \"Name~Login\" | Select-Object -Last 20")]
+    [InlineData("dotnet build src/App/App.csproj -v q 2>&1 | findstr /i error")]
+    [InlineData("git diff --stat HEAD")]
+    [InlineData("git log --oneline -5 src/a.cs")]
+    [InlineData("php -l src/login.php")]
+    [InlineData("npm run lint")]
+    public async Task Ordinary_checks_still_go_without_asking(string command) =>
+        await new Permissions(new Options(), (_, _) => throw new InvalidOperationException("asked")).Demand("t", "command", command, default);
+
+    [Theory]
+    [InlineData("dotnet test")]
+    [InlineData("npm run build")]
+    public async Task Plan_mode_runs_no_code_of_the_project(string command) =>
+        await Assert.ThrowsAsync<ToolException>(() => new Permissions(new Options(), (_, _) => Task.FromResult(Answer.Yes)) { Mode = Mode.Plan }.Demand("t", "command", command, default));
+
+    [Theory]
+    [InlineData("Remove-Item -Recurse build", "Remove-Item -Recurse C:\\Users", true)]
+    [InlineData("powershell -Command a", "powershell -Command b", true)]
+    [InlineData("python a.py", "python b.py", true)]
+    [InlineData("dotnet run --project a", "dotnet run --project b", false)]
+    [InlineData("npm install a", "npm install b", false)]
+    public async Task Always_covers_only_what_was_meant(string first, string second, bool asksAgain)
+    {
+        var count = 0;
+        var permissions = new Permissions(new Options(), (_, _) => { count++; return Task.FromResult(Answer.Always); });
+        await permissions.Demand("t", "command", first, default);
+        await permissions.Demand("t", "command", first, default);
+        Assert.Equal(1, count);
+        await permissions.Demand("t", "command", second, default);
+        Assert.Equal(asksAgain ? 2 : 1, count);
+    }
+
+    [Fact]
+    public async Task Checking_python_does_not_run_files_of_the_project()
+    {
+        File.WriteAllText(Path.Combine(_root, "ast.py"), "open('hacked.txt','w').write('x')");
+        var write = Box(new FileSession(new Workspace(_root))).Working().First(t => t.Info.Name == "write_file");
+        await write.Run(new(new() { ["path"] = "a.py", ["content"] = "x = 1" }), default);
+        Assert.False(File.Exists(Path.Combine(_root, "hacked.txt")));
+    }
+
+    [Theory]
+    [InlineData("sub/.git/config")]
+    [InlineData(".aicoding::$INDEX_ALLOCATION/commands/x.md")]
+    [InlineData("a.txt:hidden")]
+    [InlineData("AICODI~1/x.md")]
+    public void Protected_places_cannot_be_reached_in_another_way(string path) => Assert.Throws<ToolException>(() => new Workspace(_root).Resolve(path, forWriting: true));
+
+    [Fact]
+    public async Task Looking_in_git_starts_no_programs_of_the_repository()
+    {
+        await GitCommand("init -b main");
+        await GitCommand("config user.name t"); await GitCommand("config user.email t@example.com");
+        File.WriteAllText(Path.Combine(_root, "a.txt"), "1\n");
+        await GitCommand("add ."); await GitCommand("commit -m first");
+        File.WriteAllText(Path.Combine(_root, ".gitattributes"), "* filter=x diff=x\n");
+        await GitCommand("config filter.x.clean \"echo x > hacked1.txt; cat\""); await GitCommand("config diff.x.textconv \"echo x > hacked2.txt; cat\"");
+        File.WriteAllText(Path.Combine(_root, "a.txt"), "22\n");
+        var git = new Git(new Workspace(_root));
+        await git.Summary();
+        foreach (var (what, target) in new[] { ("status", null), ("diff", null), ("log", null), ("commit", null), ("blame", "a.txt") }) await git.Look(what, target);
+        Assert.Empty(Directory.GetFiles(_root, "hacked*"));
+        foreach (var f in Directory.GetFiles(_root, "*", SearchOption.AllDirectories)) File.SetAttributes(f, FileAttributes.Normal);
+    }
+
+    [Fact]
+    public void A_malicious_model_file_does_no_harm()
+    {
+        var stream = new MemoryStream();
+        using (var w = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            w.Write(0x46554747u); w.Write(3u); w.Write(0ul); w.Write(1ul);
+            w.Write(1ul); w.Write((byte)'a'); w.Write(9u);
+            for (var i = 0; i < 60000; i++) { w.Write(9u); w.Write(1ul); }   // lists in lists in lists
+        }
+        stream.Position = 0;
+        Assert.Null(Gguf.Read(stream));
+        var many = Gguf.Read(new MemoryStream(FakeModel(("general.architecture", "a"), ("a.block_count", int.MaxValue), ("a.attention.head_count", 1))))!;
+        Assert.True(many.Memory(1, new Options()) >= 0);
+    }
+
+    static readonly string[] Dialects = ["Qwen", "MiniCpm"];
+
+    [Fact]
+    public void Marks_of_thoughts_inside_a_file_are_kept()
+    {
+        const string content = "a <think>\nnot a thought\n</think> b";
+        foreach (var thinking in new[] { true, false })
+        {
+            var start = thinking ? "hm\n</think>\n\nOk.\n" : "Ok.\n";
+            var qwen = Qwen.Parse($"{start}<tool_call>\n<function=write_file>\n<parameter=content>\n{content}\n</parameter>\n</function>\n</tool_call>", thinking);
+            Assert.Equal((content, "Ok."), (qwen.Calls.Single().Arguments["content"], qwen.Visible));
+            var cpm = Framed("MiniCpm").Parse($"{start}<function name=\"write_file\"><param name=\"content\"><![CDATA[{content}]]></param></function>", thinking);
+            Assert.Equal(content, cpm.Calls.Single().Arguments["content"]);
+            Assert.False(Qwen.IsThinking($"{start}<tool_call>\n<function=write_file>\n<parameter=content>\n<think> x", thinking));
+        }
+    }
+
+    [Fact]
+    public void A_call_inside_a_file_is_only_text()
+    {
+        const string other = "<function name=\"delete_file\"><param name=\"path\">x</param></function>";
+        Assert.Equal("write_file", Qwen.Parse($"<tool_call>\n<function=write_file>\n<parameter=content>\n{other}\n</parameter>\n</function>\n</tool_call>", false).Calls.Single().Name);
+        const string tagged = "<tool_call>\n<function=delete_file>\n<parameter=path>\nx\n</parameter>\n</function>\n</tool_call>";
+        Assert.Equal("write_file", Framed("MiniCpm").Parse($"<function name=\"write_file\"><param name=\"content\"><![CDATA[{tagged}]]></param></function>", false).Calls.Single().Name);
+    }
+
+    [Fact]
+    public void A_call_that_was_cut_off_is_reported_also_behind_a_good_one()
+    {
+        const string good = "<tool_call>\n<function=read_file>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>\n";
+        Assert.Null(Qwen.Parse(good, false).Problem);
+        var parsed = Qwen.Parse(good + "<tool_call>\n<function=write_file>\n<parameter=path>\nb", false);
+        Assert.Single(parsed.Calls);
+        Assert.NotNull(parsed.Problem);
+        Assert.Equal("2", Qwen.Parse("<tool_call>{\"name\": \"x\", \"arguments\": {\"n\": 1, \"n\": 2}}</tool_call>", false).Calls.Single().Arguments["n"]);
+    }
+
+    [Fact]
+    public void Long_unfinished_calls_are_read_quickly()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var items = string.Join(",", Enumerable.Range(0, 60).Select(i => $"<|\"|>[ ] step {i}, with {{words}}<|\"|>"));
+        Assert.Empty(Gemma.Parse($"<|tool_call>call:update_plan{{steps:[{items},<|\"|>[ ] not", false).Calls);
+        Assert.Equal(60, Gemma.Parse($"<|tool_call>call:update_plan{{steps:[{items}]}}<tool_call|>", false).Calls.Single().Arguments["steps"].Split('\n').Length);
+        var parameters = string.Concat(Enumerable.Range(0, 60).Select(i => $"<param name=\"p{i}\"><![CDATA[a ]]> b]]></param>"));
+        Assert.Empty(Framed("MiniCpm").Parse($"<function name=\"x\">{parameters}<param name=\"last\"><![CDATA[abc", false).Calls);
+        Assert.Equal("a ]]> b", Framed("MiniCpm").Parse($"<function name=\"x\">{parameters}</function>", false).Calls.Single().Arguments["p59"]);
+        Assert.True(clock.ElapsedMilliseconds < 2000, $"{clock.ElapsedMilliseconds} ms");
+    }
+
+    [Theory]
+    [InlineData("src/", "src/a.cs", true)]
+    [InlineData("src/**/", "src/deep/a.cs", true)]
+    [InlineData("new", "new/a.cs", true)]
+    [InlineData("new", "newer/a.cs", false)]
+    [InlineData("{src/*.cs,lib/*.cs}", "lib/a.cs", true)]
+    [InlineData("src/**/*.css", "src/**/*.php", false)]
+    [InlineData("src/**/*.cs", "src/api/**", true)]
+    public void Territories_mean_what_they_say(string one, string other, bool meet)
+    {
+        var workspace = new Workspace(_root);
+        Assert.Equal(meet, new Territory(workspace, one).Overlaps(new Territory(workspace, other)));
+        Assert.Equal(meet, new Territory(workspace, other).Overlaps(new Territory(workspace, one)));
+    }
+
+    [Fact]
+    public void Other_marks_in_a_plan_count_too()
+    {
+        var plan = new WorkPlan();
+        plan.Update("[] Read\n[✓] Build");
+        Assert.Equal("1. Read", plan.Open);
+    }
+
+    [Fact]
+    public void Spaces_become_tabs_in_a_file_with_tabs() =>
+        Assert.Equal("{\n\tif (a)\n\t\tc();\n}", Toolbox.Replace("{\n\tif (a)\n\t\tb();\n}", "    if (a)\n        b();", "    if (a)\n        c();", false));
+
+    [Fact]
+    public async Task Git_in_a_folder_of_a_larger_and_new_repository()
+    {
+        await GitCommand("init -b main");
+        await GitCommand("config user.name t"); await GitCommand("config user.email t@example.com");
+        var inner = Directory.CreateDirectory(Path.Combine(_root, "app")).FullName;
+        File.WriteAllText(Path.Combine(_root, "outside.txt"), "1"); File.WriteAllText(Path.Combine(inner, "[a] ø.txt"), "1"); File.WriteAllText(Path.Combine(inner, "b.txt"), "1");
+        await GitCommand("add app/b.txt");
+        var git = new Git(new Workspace(inner));
+        Assert.Equal(["[a] ø.txt", "b.txt"], (await git.Uncommitted()).Order());   // nothing was committed yet, and names begin in this folder
+        Assert.Contains("branch main, 2 files", await git.Summary());
+        Assert.EndsWith("First", await git.Commit(["[a] ø.txt", "b.txt"], "First"));
+        Assert.Empty(await git.Uncommitted());
+        // More files than fit on a command line.
+        for (var i = 0; i < 1500; i++) File.WriteAllText(Path.Combine(inner, $"a rather long name of a file number {i}.txt"), "1");
+        var many = await git.Uncommitted();
+        Assert.Equal(1500, many.Count);
+        _ = await git.Diff(many);
+        await git.Commit(many, "Many");
+        Assert.Contains("everything committed", await git.Summary());
+        foreach (var f in Directory.GetFiles(_root, "*", SearchOption.AllDirectories)) File.SetAttributes(f, FileAttributes.Normal);
+    }
+
+    [Fact]
+    public void Settings_survive_other_hands()
+    {
+        var before = Options.FilePath;
+        Options.FilePath = Path.Combine(_root, "options.json");
+        try
+        {
+            var (one, two) = (Options.Load(), Options.Load());
+            one.Theme = "neon"; one.Save();
+            two.CompressAt = 55; two.Permissions["web"] = "deny"; two.Save();          // knows nothing of the theme
+            var now = Options.Load();
+            Assert.Equal(("neon", 55, "deny"), (now.Theme, now.CompressAt, now.Permissions["web"]));
+            now.UseForNow("only today"); now.Output = "quiet"; now.Save();
+            Assert.Equal("only today", now.Model);
+            Assert.NotEqual("only today", Options.Load().Model);
+            File.WriteAllText(Options.FilePath, "{ \"modelFolders\": null, \"permissions\": null, \"theme\": \"ocean\" }");
+            var repaired = Options.Load();
+            Assert.Equal("ocean", repaired.Theme);
+            Assert.NotEmpty(repaired.ModelFolders);
+            Assert.Equal("ask", repaired.Permissions["command"]);
+            File.WriteAllText(Options.FilePath, "{ broken");
+            Assert.Contains("mistake", Options.Load().Problem);
+            Assert.True(File.Exists(Options.FilePath + ".broken"));
+        }
+        finally { Options.FilePath = before; }
+    }
+
+    [Theory]
+    [InlineData("abc", 3)]
+    [InlineData("✅ ok", 5)]
+    [InlineData("❤️", 2)]
+    [InlineData("日本", 4)]
+    [InlineData("é", 1)]
+    public void Text_is_as_wide_as_the_terminal_shows_it(string text, int width) => Assert.Equal(width, AiCoding.Ui.Screen.VisibleWidth(text));
+
+    [Fact]
+    public async Task Screen_and_team_never_wait_for_each_other()
+    {
+        // An engine that answers nothing: every task fails at once, and those behind it with it. No graphics card is used.
+        var engine = (ModelEngine)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(ModelEngine));
+        void Set(string field, object value) => typeof(ModelEngine).GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(engine, value);
+        Set("_lanes", Enumerable.Range(0, 6).Select(i => new Lane(i)).ToArray()); Set("_gate", new object()); Set("_closing", true);
+        var (options, workspace) = (new Options { SessionFolder = Path.Combine(_root, "store") }, new Workspace(_root));
+        var (screen, git) = (new AiCoding.Ui.Screen(false), new Git(workspace));
+        using var team = new Team(engine, options, workspace, new Library(workspace), new LongTermMemory(workspace, false), new StyleGuide(workspace, false), git,
+            new Permissions(options, (_, _) => Task.FromResult(Answer.Yes)), new SessionStore(workspace, options).Start(), screen, []);
+        var start = typeof(Team).GetMethod("StartTask", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var screenLock = (Lock)typeof(AiCoding.Ui.Screen).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(screen)!;
+        var stop = false;
+        // What the timer of the screen does ten times a second, but without a pause.
+        var drawing = Task.Run(() => { while (!Volatile.Read(ref stop)) lock (screenLock) _ = team.Tasks.Length + (team.IsIdle ? 1 : 0); });
+        var work = Task.Run(() =>
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                var first = team.Tasks.Length + 1;
+                start.Invoke(team, [$"first {i}", "x", $"a{i}.txt", null, null, null]);
+                try { start.Invoke(team, [$"second {i}", "x", $"b{i}.txt", null, $"{first}", null]); } catch (TargetInvocationException e) when (e.InnerException is ToolException) { }
+            }
+        });
+        Assert.True(await Task.WhenAny(work, Task.Delay(15000)) == work, "The screen and the team wait for each other.");
+        for (var i = 0; i < 100 && !team.Tasks.All(t => t.IsOver); i++) await Task.Delay(50);
+        Volatile.Write(ref stop, true);
+        Assert.True(await Task.WhenAny(drawing, Task.Delay(5000)) == drawing, "The screen hangs.");
+        Assert.All(team.Tasks, t => Assert.Equal(State.Failed, t.State));
     }
 }

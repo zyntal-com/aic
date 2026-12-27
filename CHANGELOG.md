@@ -4,6 +4,42 @@ All notable changes to this project are written down in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+A check of the whole project. **Please update: 0.1.0 has holes in what runs without asking.**
+
+### Added
+- Every file has one owner at a time: tasks that share a file take turns, and the same work is not started twice.
+- The steps of a plan are fixed. A worker can add one, or skip one with a reason, but not quietly drop them.
+- `!command` runs in the background, and `Esc` stops it.
+- `aic --resume <name>` goes on with a certain conversation.
+
+### Changed
+- What you approve with "always" is now said in the question, and covers less.
+- `/undo` and `/commit` still know the tasks from before `/new`, `/resume` or another model.
+- Git is asked much less, and the live view of an agent costs hardly any processor time.
+- While one task makes room in a full context, the others wait instead of stopping too.
+
+### Fixed
+- The screen and the agents could wait for each other for ever when a task failed on which another one waited.
+- `/compact` made the coordinator forget everything instead of summarising it.
+- A long list from Gemma, or many parameters from MiniCPM, could stop everything for minutes.
+- A file that holds marks such as `<think>`, or an example of a tool call, was damaged or misunderstood.
+- A model or context that does not load no longer ends aic: it goes back to the settings that worked.
+- Settings changed in Notepad or by another aic are no longer overwritten, and `null` in `options.json` does no harm.
+- Downloads go on after a broken connection, and work with a folder on another PC.
+- Pasting a long text, and signs such as ✅, no longer upset the screen.
+- A slow website or a locked file no longer fails a task.
+
+### Security
+- Some commands ran without asking although they could run other code, write files or read outside the project. Now only exact, known forms do.
+- Checking a Python file could run a file named `ast.py` of the project.
+- The approval of a long command did not show its end.
+- Settings inside a repository could start programs when the agents only looked at it.
+- `.git` and `.aicoding` could be written to through nested folders and special names.
+- A malicious model file could end aic, and texts of a project could send codes to the terminal.
+- Publishing a release is now separated from building it, with fixed versions of all tools.
+
 ## [0.1.0] - 2026-12-27
 
 The first release. Highly experimental: tested on one PC, with a Radeon RX 9070 XT.

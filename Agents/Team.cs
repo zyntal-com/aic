@@ -74,6 +74,8 @@ sealed class Team : IDisposable
     public Agent Coordinator => _coordinator;
     public string? Plan { get; private set; }
     public bool CoordinatorBusy { get; private set; }
+    /// <summary>The coordinator could not answer, for whoever is not at the screen.</summary>
+    public bool CoordinatorFailed { get; private set; }
 
     public WorkItem[] Tasks { get { lock (_lock) return [.. _tasks]; } }
 
@@ -82,10 +84,17 @@ sealed class Team : IDisposable
 
     public static int LanesFor(Options options) => options.ParallelTasks + 2;
 
-    public Team(ModelEngine engine, Options options, Workspace workspace, Library library, LongTermMemory memory, StyleGuide style, Git git, Permissions permissions, Session session, Screen screen, List<McpConnection> servers)
+    /// <param name="earlier">Tasks of before a new conversation or another model. They are over, but can still be undone and committed.</param>
+    public Team(ModelEngine engine, Options options, Workspace workspace, Library library, LongTermMemory memory, StyleGuide style, Git git, Permissions permissions, Session session, Screen screen, List<McpConnection> servers, Team? earlier = null)
     {
         (_engine, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers) = (engine, options, workspace, library, memory, style, git, permissions, session, screen, servers);
         _changelog = new Changelog(workspace, options);
+        if (earlier != null)
+        {
+            _tasks.AddRange(earlier.Tasks.Where(t => t.IsOver));
+            foreach (var task in _tasks) task.Reported = true;
+            ChangedBefore = earlier.ChangedBefore;
+        }
         for (var i = options.ParallelTasks; i >= 1; i--) _freeLanes.Push(engine[i]);
         _notes = new NoteTaker(engine, engine[options.ParallelTasks + 1], memory);
         var looking = new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, screen, "The coordinator", text => screen.Print("", text, Color.Dim, 1));
@@ -249,26 +258,35 @@ sealed class Team : IDisposable
     /// <summary>Starts every task that can start now.</summary>
     void Schedule()
     {
+        // Said after the lock is given back: the screen may be waiting for that lock, while it holds the one that printing needs.
+        List<(string Task, string Text)> said = [];
         lock (_lock)
         {
-            foreach (var task in _tasks.Where(t => t.State == State.Waiting))
+            // Again when something was given up, as others may have waited for that.
+            for (var again = true; again;)
             {
-                var before = _tasks.Where(t => task.After.Contains(t.Id)).ToArray();
-                if (before.FirstOrDefault(t => t.State is State.Failed or State.Stopped) is { } broken)
+                again = false;
+                foreach (var task in _tasks.Where(t => t.State == State.Waiting))
                 {
-                    (task.Report, task.State) = ($"Not started, because task {broken.Id} did not succeed.", State.Failed);
-                    _screen.Print($"{task.Id}", task.Report, Color.Error);
-                    continue;
+                    var before = _tasks.Where(t => task.After.Contains(t.Id)).ToArray();
+                    if (before.FirstOrDefault(t => t.State is State.Failed or State.Stopped) is { } broken)
+                    {
+                        (task.Report, task.State) = ($"Not started, because task {broken.Id} did not succeed.", State.Failed);
+                        said.Add(($"{task.Id}", task.Report));
+                        again = true;
+                        continue;
+                    }
+                    // Also behind an earlier task that still waits, so that nobody is passed over.
+                    var first = before.FirstOrDefault(t => !t.IsOver) ?? _tasks.FirstOrDefault(t => t != task && !t.IsOver && (t.State == State.Running || t.Id < task.Id) && t.Meets(task));
+                    task.WaitsFor = first?.Id ?? 0;
+                    if (first != null || !_freeLanes.TryPop(out var lane)) continue;
+                    task.State = State.Running;
+                    _ = Task.Run(() => Work(task, lane, before));
                 }
-                // Also behind an earlier task that still waits, so that nobody is passed over.
-                var first = before.FirstOrDefault(t => !t.IsOver) ?? _tasks.FirstOrDefault(t => t != task && !t.IsOver && (t.State == State.Running || t.Id < task.Id) && t.Meets(task));
-                task.WaitsFor = first?.Id ?? 0;
-                if (first != null || !_freeLanes.TryPop(out var lane)) continue;
-                task.State = State.Running;
-                _ = Task.Run(() => Work(task, lane, before));
             }
             if (_tasks.All(t => t.IsOver) && _tasks.Any(t => !t.Reported)) Post("");
         }
+        foreach (var (task, text) in said) _screen.Print(task, text, Color.Error);
     }
 
     async Task Work(WorkItem task, Lane lane, WorkItem[] before)
@@ -297,7 +315,7 @@ sealed class Team : IDisposable
             var checkedItself = false;
             string? WhatIsLeft(Toolbox box)
             {
-                box.CleanUp();
+                CleanUp(box);
                 // Small models like to call it done too early.
                 if (box.OpenSteps != "") return $"Your plan still has open steps:\n{box.OpenSteps}\nDo them now, or update the plan: [x] if they are done, or [-] with the step, a | and the reason if they are not needed after all.";
                 if (_options.SelfCheck && !checkedItself && task.Files.Changed.Any())
@@ -328,18 +346,33 @@ sealed class Team : IDisposable
                 BeforeFinish = _ => WhatIsLeft(box),
             };
             task.Report = await task.Agent.Run(assignment, task.Cancel.Token);
+            if (task.Agent.Unheard is { Length: > 0 } late) task.Report += $"\n\n(This came too late for the worker, so it was not done: {late})";
             task.State = State.Done;
         }
         catch (OperationCanceledException) { (task.Report, task.State) = ("Stopped by the user before it was finished.", State.Stopped); }
         catch (Exception e) { (task.Report, task.State) = ($"Failed: {e.Message}", State.Failed); }
         task.Clock.Stop();
-        try { task.Toolbox?.CleanUp(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Report($"Could not remove a temporary file: {e.Message}"); }
-        if (task.Agent != null) _session.SaveLog(task.Id, task.Agent.Log);
-        await _engine.Clear(lane);   // gives its context to the others
-        var changed = task.Files.Changed.ToList();
-        _screen.PrintBox($"{task.Id} · {task.State.ToString().ToLowerInvariant()} in {task.Clock.Elapsed:m\\:ss}", $"{task.Title}{(changed.Count > 0 ? $"\nchanged: {string.Join(", ", changed)}" : "")}", task.State == State.Done ? Color.Good : Color.Error);
-        lock (_lock) _freeLanes.Push(lane);
-        if (!_closing.IsCancellationRequested) Schedule();
+        try
+        {
+            if (task.Toolbox != null) CleanUp(task.Toolbox);
+            if (task.Agent != null) _session.SaveLog(task.Id, task.Agent.Log);
+            await _engine.Clear(lane);   // gives its context to the others
+            var changed = task.Files.Changed.ToList();
+            _screen.PrintBox($"{task.Id} · {task.State.ToString().ToLowerInvariant()} in {task.Clock.Elapsed:m\\:ss}", $"{task.Title}{(changed.Count > 0 ? $"\nchanged: {string.Join(", ", changed)}" : "")}", task.State == State.Done ? Color.Good : Color.Error);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { Report($"Something could not be kept of this task: {e.Message}"); }
+        finally
+        {
+            // Whatever happened: without this, others would wait for ever.
+            lock (_lock) _freeLanes.Push(lane);
+            if (!_closing.IsCancellationRequested) Schedule();
+        }
+
+        void CleanUp(Toolbox box)
+        {
+            try { box.CleanUp(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Report($"Could not remove a temporary file: {e.Message}"); }
+        }
     }
 
     // Style sheets and texts cannot be run, and neither can code without its program.
@@ -414,6 +447,8 @@ sealed class Team : IDisposable
                 CoordinatorBusy = true;
                 Interlocked.Add(ref _pending, -count);
                 try { await Answer(string.Join("\n\n", messages.Where(m => m != ""))); }
+                // The next message has to be heard, whatever went wrong with this one.
+                catch (Exception e) when (e is not OperationCanceledException || !_closing.IsCancellationRequested) { CoordinatorFailed = true; _screen.Print("", $"This message could not be answered: {e.Message}", Color.Error); }
                 finally { CoordinatorBusy = false; Activity.Doing = ""; }
             }
         }
@@ -450,7 +485,7 @@ sealed class Team : IDisposable
             if (WithoutMarks(answer) is { Length: > 0 } clean) _session.Log("Assistant", clean);
         }
         catch (OperationCanceledException) { _screen.Print("", "(interrupted)", Color.Dim); }
-        catch (Exception e) { _screen.Print("", $"The coordinator got stuck: {e.Message}", Color.Error); }
+        catch (Exception e) { CoordinatorFailed = true; _screen.Print("", $"The coordinator got stuck: {e.Message}", Color.Error); }
         finally { _answering = null; }
     }
 
