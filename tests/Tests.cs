@@ -114,6 +114,34 @@ public sealed class Tests : IDisposable
     }
 
     [Theory]
+    [InlineData("a.py", "A.PY", true)]
+    [InlineData("a.py", "b.py", false)]
+    [InlineData("./src/a.cs, b.cs", "src\\a.cs", true)]
+    [InlineData("src/", "src/deep/new.cs", true)]
+    [InlineData("src/", "source/new.cs", false)]
+    [InlineData("*.cs", "src/a.cs", true)]
+    [InlineData("src/*.{cs,css}", "src/a.css", true)]
+    [InlineData("src/api/**", "src/web/**", false)]
+    [InlineData("src/**", "src/web/*.ts", true)]
+    [InlineData(".", "anything/at/all.txt", true)]
+    [InlineData("", "a.py", false)]
+    public void Tasks_that_share_files_are_found(string one, string other, bool meet)
+    {
+        var workspace = new Workspace(_root);
+        Assert.Equal(meet, new Territory(workspace, one).Overlaps(new Territory(workspace, other)));
+        Assert.Equal(meet, new Territory(workspace, other).Overlaps(new Territory(workspace, one)));
+    }
+
+    [Fact]
+    public async Task A_file_of_another_task_is_refused_before_anything_changes()
+    {
+        var files = new FileSession(new Workspace(_root), full => throw new ToolException("taken"));
+        var write = Box(files).Working().First(t => t.Info.Name == "write_file");
+        await Assert.ThrowsAsync<ToolException>(() => write.Run(new(new() { ["path"] = "a.txt", ["content"] = "x" }), default));
+        Assert.False(File.Exists(Path.Combine(_root, "a.txt")));
+    }
+
+    [Theory]
     [InlineData("..\\x.txt")]
     [InlineData("C:\\Windows\\win.ini")]
     [InlineData("sub/../../x")]
@@ -311,7 +339,27 @@ public sealed class Tests : IDisposable
         Assert.Equal("2. Change it\n3. Test", tools.OpenSteps);
         await Assert.ThrowsAsync<ToolException>(() => plan.Run(new(new() { ["steps"] = "do it" }), default));
         await plan.Run(new(new() { ["steps"] = "[x] Read a[0]. [ ] Write it. 3. [ ] Test" }), default);
-        Assert.Equal("2. Write it.\n3. Test", tools.OpenSteps);
+        Assert.Equal("2. Change it\n3. Test", tools.OpenSteps);   // the words of the first plan stay
+    }
+
+    [Fact]
+    public void Steps_of_a_plan_stay_as_they_were_made()
+    {
+        var plan = new WorkPlan();
+        plan.Update("[ ] Read the code\n[ ] Change the form\n[ ] Build and test");
+        plan.Update("[x] Read the code");                               // the others are not dropped
+        Assert.Equal("2. Change the form\n3. Build and test", plan.Open);
+        plan.Update("[x] Read the code\n[ ] Write a manual\n[~] Change the form\n[ ] Build and test");
+        Assert.Equal(["Read the code", "Change the form", "Build and test", "Write a manual"], plan.Steps.Select(s => s.Text));
+        plan.Update("2. [x] Something else entirely");                  // only the mark counts
+        Assert.Equal("Change the form", plan.Steps[1].Text);
+        Assert.Equal('x', plan.Steps[1].State);
+        Assert.Contains("reason", plan.Update("[-] Write a manual").Answer);
+        Assert.Equal(' ', plan.Steps[3].State);
+        plan.Update("[-] Write a manual | nobody asked for it");
+        Assert.Equal("Write a manual (skipped: nobody asked for it)", plan.Steps[3].Shown);
+        Assert.Equal("3. Build and test", plan.Open);
+        Assert.Equal("All steps are done.", new WorkPlan().Update("[x] Read").Answer);
     }
 
     // ---- Style ----

@@ -10,7 +10,7 @@ namespace AiCoding.Agents;
 enum State { Waiting, Running, Done, Failed, Stopped }
 
 /// <summary>A task that the coordinator gave to a worker.</summary>
-sealed class WorkItem(int id, string title, string instructions, Document role, int[] after, int thinkingBudget, FileSession files)
+sealed class WorkItem(int id, string title, string instructions, Document role, int[] after, int thinkingBudget, FileSession files, Territory territory)
 {
     public int Id { get; } = id;
     public string Title { get; } = title;
@@ -19,6 +19,11 @@ sealed class WorkItem(int id, string title, string instructions, Document role, 
     public int[] After { get; } = after;
     public int ThinkingBudget { get; } = thinkingBudget;
     public FileSession Files { get; } = files;
+    /// <summary>The files it changes or depends on. Tasks that would meet in one of them take turns.</summary>
+    public Territory Territory { get; } = territory;
+    public bool CanWrite { get; } = role.Get("tools") != "read";
+    /// <summary>The task that has to finish first, or 0.</summary>
+    public volatile int WaitsFor;
     public Activity Activity { get; } = new();
     public CancellationTokenSource Cancel { get; } = new();
     public volatile State State = State.Waiting;
@@ -29,6 +34,9 @@ sealed class WorkItem(int id, string title, string instructions, Document role, 
     public Toolbox? Toolbox;
     public Stopwatch Clock { get; } = new();
     public bool IsOver => State is State.Done or State.Failed or State.Stopped;
+
+    /// <summary>They would get in each other's way. Two that only read never do.</summary>
+    public bool Meets(WorkItem other) => (CanWrite || other.CanWrite) && Territory.Overlaps(other.Territory);
 }
 
 /// <summary>
@@ -110,6 +118,7 @@ sealed class Team : IDisposable
             - Look at the project first when that helps you to write good instructions. Do not read more than you need.
             - A worker knows nothing about this conversation. Put everything it needs in the instructions: the goal, the files, the names and interfaces to use, what the user asked for in their own words, and how to know that it works.
             - One coherent change is one task. A new class together with the code that uses it is one task. Only split work into several tasks when the parts are independent and touch different files. When parts depend on each other, either make it one task, or use "after" and state the exact names they share.
+            - Every file has one owner at a time. Name the files of every task in "files"; tasks that share a file take turns by themselves. Never start a second task for work that is already given out: to add something use tell_task, and to replace it use stop_task first.
             - For big work: a task of the reviewer role after the others is worthwhile. For small work it is not.
             - After you have started the tasks, tell the user in one sentence what happens now, and stop. You get a message when they are finished. Do not wait or check.
             - When reports come in: tell the user briefly what was done and what they need to know, including what failed or was not tested. Only claim what a report says or what you looked up in the files. Do not start more work that nobody asked for, except to repair something that failed.
@@ -135,10 +144,11 @@ sealed class Team : IDisposable
         [
             new("title", "A few words for the status line"),
             new("instructions", "Everything the worker has to know"),
+            new("files", "The files it will change or test, separated by commas. Folders and patterns are fine, such as src/api/**. Be exact: no other task can work on them at the same time. Leave it out only for a role that just looks", Required: false),
             new("role", $"One of: {string.Join(", ", _library.All("roles").Select(r => r.Name))}. The default is coder", Required: false),
             new("thinking", "How much thought it needs: minimum for a small and clear change, medium for ordinary work, max for tricky logic, a mistake with an unknown cause, or design. The default is medium", Required: false),
             new("after", "Numbers of tasks that must be finished first, such as 1,2", Required: false),
-        ], (a, _) => Task.FromResult(StartTask(a["title"].Trim(), a["instructions"], a.Optional("role"), a.Optional("after"), a.Optional("thinking")))),
+        ], (a, _) => Task.FromResult(StartTask(a["title"].Trim(), a["instructions"], a.Optional("files") == null ? null : a.Lines("files"), a.Optional("role"), a.Optional("after"), a.Optional("thinking")))),
         new("tell_task", "Tells a running worker something, such as a change of plan.", [new("task", "The number of the task", "integer"), new("message", "What to tell")],
             (a, _) => Task.FromResult(Tell(a.Number("task", 0), a["message"]) ? "Told." : "Error: that task is not running.")),
         new("stop_task", "Stops a task.", [new("task", "The number of the task", "integer")], (a, _) => Task.FromResult(Stop(a.Number("task", 0)) ? "Stopped." : "Error: that task is not running.")),
@@ -187,24 +197,53 @@ sealed class Team : IDisposable
         {(recent == "" ? "(there are none)" : recent)}
         """, $"What was asked: {string.Join("; ", Tasks.Where(t => t.IsOver && !t.Committed).Select(t => t.Title))}\n\nThe change:\n{Shell.Shorten(diff, 24000)}", _closing.Token);
 
-    string StartTask(string title, string instructions, string? roleName, string? after, string? thinking)
+    string StartTask(string title, string instructions, string? files, string? roleName, string? after, string? thinking)
     {
         var role = _library.Find("roles", roleName?.Trim() ?? "coder") ?? throw new ToolException($"There is no role \"{roleName}\".");
         if (_permissions.Mode == Mode.Plan && role.Get("tools") != "read") throw new ToolException("Plan mode is on. Only roles that read are possible, such as explorer. Make a plan with save_plan instead.");
-        WorkItem task;
+        var territory = new Territory(_workspace, files);
+        if (territory.IsEmpty && role.Get("tools") != "read") throw new ToolException("Not started: say in \"files\" which files this task will change or test, such as src/login.php, src/api/**. Then no other task gets in its way.");
+        WorkItem task = null!;
         var changed = _git.IsRepository && Tasks.All(t => t.IsOver) && ToCommit().Length == 0 ? _git.Uncommitted().Result : null;
         lock (_lock)
         {
             if (changed != null) ChangedBefore = changed;
             var first = System.Text.RegularExpressions.Regex.Matches(after ?? "", @"\d+").Select(m => int.Parse(m.Value)).Where(n => n > 0).Distinct().ToArray();
             if (first.FirstOrDefault(n => _tasks.All(t => t.Id != n)) is var unknown and not 0) throw new ToolException($"There is no task {unknown} to wait for. Start that one first.");
-            task = new(_tasks.Count + 1, title, instructions, role, first, _options.ThinkingBudget(role.Name, thinking), new FileSession(_workspace));
+            task = new(_tasks.Count + 1, title, instructions, role, first, _options.ThinkingBudget(role.Name, thinking), new FileSession(_workspace, full => Claim(task, full)), territory);
+            if (Double(task) is { } same) throw new ToolException(same.IsOver
+                ? $"Not started: task {same.Id} ({same.Title}) just finished this kind of work on the same files. Its report comes as soon as you stop. End your turn now with one sentence, and decide after you have read it."
+                : $"Not started: task {same.Id} ({same.Title}) is already {(same.State == State.Running ? "busy with" : "waiting to work on")} {(same.Territory.IsEmpty ? "this" : same.Territory)}. If this is the same work, do nothing: end your turn now with one sentence, and the report will come. If it is more work on the same files, {(same.State == State.Running ? $"use tell_task {same.Id}, or start it with after: {same.Id}" : $"stop task {same.Id} and start one task that does both")}.");
             _tasks.Add(task);
         }
         _screen.Print("", $"task {task.Id} for the {role.Name}: {title}{(task.After.Length > 0 ? $" (after {string.Join(", ", task.After)})" : "")}{(_options.ThinkingOf(role.Name) == "auto" && thinking != null ? $" (thinking: {thinking.Trim()})" : "")}", Color.Task(task.Id));
         _session.Log($"Task {task.Id} ({role.Name})", title);
         Schedule();
-        return $"Task {task.Id} is {(task.State == State.Running ? "running" : "waiting for its turn")}.";
+        return $"Task {task.Id} is {(task.State == State.Running ? "running" : task.WaitsFor > 0 ? $"waiting for task {task.WaitsFor}, and starts by itself after that" : "waiting for its turn")}.";
+    }
+
+    /// <summary>An earlier task that this one seems to repeat: the same role, on the same files, and its report was not read yet. Some models start the same work again and again.</summary>
+    WorkItem? Double(WorkItem task)
+    {
+        // What it says it comes after, also by way of others, is a next step and no repetition.
+        HashSet<int> before = [.. task.After];
+        foreach (var earlier in Enumerable.Reverse(_tasks)) if (before.Contains(earlier.Id)) before.UnionWith(earlier.After);
+        return _tasks.FirstOrDefault(t => !(t.IsOver && t.Reported) && !t.Cancel.IsCancellationRequested && t.Role.Name == task.Role.Name
+            && (t.Meets(task) || t.Title.Equals(task.Title, StringComparison.OrdinalIgnoreCase))
+            // One step may wait behind the one that runs. More of them pile up.
+            && (!before.Contains(t.Id) || t.State == State.Waiting));
+    }
+
+    /// <summary>Gives a file to a task that wants to change it, unless another running task has it.</summary>
+    void Claim(WorkItem task, string full)
+    {
+        var name = _workspace.Relative(full);
+        lock (_lock)
+        {
+            if (_tasks.FirstOrDefault(t => t != task && t.State == State.Running && t.CanWrite && t.Territory.Covers(name)) is { } owner)
+                throw new ToolException($"{name} belongs to task {owner.Id} ({owner.Title}), which is working now. Leave it alone, also with commands. Do the rest of your task, and say in your report what should change in it.");
+            if (!task.Territory.Covers(name)) task.Territory.Add(name);
+        }
     }
 
     /// <summary>Starts every task that can start now.</summary>
@@ -221,7 +260,10 @@ sealed class Team : IDisposable
                     _screen.Print($"{task.Id}", task.Report, Color.Error);
                     continue;
                 }
-                if (before.Any(t => !t.IsOver) || !_freeLanes.TryPop(out var lane)) continue;
+                // Also behind an earlier task that still waits, so that nobody is passed over.
+                var first = before.FirstOrDefault(t => !t.IsOver) ?? _tasks.FirstOrDefault(t => t != task && !t.IsOver && (t.State == State.Running || t.Id < task.Id) && t.Meets(task));
+                task.WaitsFor = first?.Id ?? 0;
+                if (first != null || !_freeLanes.TryPop(out var lane)) continue;
                 task.State = State.Running;
                 _ = Task.Run(() => Work(task, lane, before));
             }
@@ -245,7 +287,6 @@ sealed class Team : IDisposable
         }
         try
         {
-            var canWrite = task.Role.Get("tools") != "read";
             var box = task.Toolbox = new Toolbox(task.Files, _permissions, _options, _library, _memory, _style, _git, _changelog, _screen, $"Task {task.Id}", Report, Detail);
             var practices = _library.PracticesIn(task.Instructions + " " + task.Title);
             box.AlreadyKnows(practices);
@@ -258,7 +299,7 @@ sealed class Team : IDisposable
             {
                 box.CleanUp();
                 // Small models like to call it done too early.
-                if (box.OpenSteps != "") return $"Your plan still has open steps:\n{box.OpenSteps}\nDo them now, or update the plan if they are done or no longer needed.";
+                if (box.OpenSteps != "") return $"Your plan still has open steps:\n{box.OpenSteps}\nDo them now, or update the plan: [x] if they are done, or [-] with the step, a | and the reason if they are not needed after all.";
                 if (_options.SelfCheck && !checkedItself && task.Files.Changed.Any())
                 {
                     checkedItself = true;
@@ -277,7 +318,7 @@ sealed class Team : IDisposable
                 if (box.NeedsChangelog && !box.Unchecked.Any(NeedsTest)) return "The user wants every change in the changelog. Use add_to_changelog now, once for every change that a user of the project notices. Then give your final report.";
                 return box.Unchecked.Any(NeedsTest) ? $"You changed {string.Join(", ", box.Unchecked)} and have not run anything since. Build, test or try it now, and repair what is wrong. If that is really impossible here, say why and finish." : null;
             }
-            List<Tool> tools = [.. box.Reading(), .. canWrite ? [.. box.Working(), .. McpTools(task)] : (Tool[])[]];
+            List<Tool> tools = [.. box.Reading(), .. task.CanWrite ? [.. box.Working(), .. McpTools(task)] : (Tool[])[]];
             task.Agent = new Agent(_engine, lane, WorkerInstructions(task, practices), tools, task.Activity)
             {
                 Thinking = task.ThinkingBudget > 0, ThinkingBudget = task.ThinkingBudget, MaxSteps = _options.MaxSteps, Assignment = assignment,
@@ -310,7 +351,7 @@ sealed class Team : IDisposable
         # Your surroundings
         - Windows 11. Commands run in {(Shell.Program.EndsWith("pwsh.exe", StringComparison.OrdinalIgnoreCase) ? "PowerShell 7" : "Windows PowerShell 5.1, which has no && and no ternary operator")}, in the project folder {_workspace.Root}. All paths are relative to it.
         - Installed: {string.Join(", ", Known.Where(p => Shell.Find(p) != null))}. Not installed: {string.Join(", ", Known.Where(p => Shell.Find(p) == null))}. Do not install anything yourself.
-        - Others may be working in the same project at the same time. Only change the files that belong to your task. If a build fails because of a file that is not yours, wait a moment and try again; do not repair it.
+        - Others may be working in the same project at the same time. Only change the files that belong to your task{(task.Territory.IsEmpty ? "" : $": {task.Territory}")}. {string.Concat(Tasks.Where(t => t != task && t.State == State.Running && t.CanWrite).Select(t => $"Task {t.Id} ({t.Title}) has {t.Territory} now. "))}If a build fails because of a file that is not yours, wait a moment and try again; do not repair it.
         - {(_git.IsRepository ? "This is a git repository. Use look_in_git to see why code is the way it is, or what changed. Do not commit, switch branches or throw changes away; the user does that." : "This project has no git repository.")}
         - Today is {DateTime.Now:d MMMM yyyy}.
 
@@ -391,7 +432,7 @@ sealed class Team : IDisposable
         if (said == "" && news.Length == 0) return;
         var message = new StringBuilder($"[Mode: {_permissions.Mode switch { Mode.Plan => "plan, so only study and plan", var m => $"{m.ToString().ToLowerInvariant()}, so start the work at once" }}]");
         if (await _git.Summary() is var git && git != _lastGit) message.Append(' ').Append(_lastGit = git);
-        if (busy.Length > 0) message.Append($" [Busy: {string.Join("; ", busy.Select(t => $"task {t.Id}, {t.Title}"))}]");
+        if (busy.Length > 0) message.Append($" [Busy: {string.Join("; ", busy.Select(t => $"task {t.Id}, {t.Title}{(t.Territory.IsEmpty ? "" : $" ({t.Territory})")}"))}]");
         foreach (var task in news)
         {
             message.Append($"\n\nReport of task {task.Id} ({task.Title}): {task.State}\n{Shell.Shorten(task.Report, 6000)}\nChanged files: {(task.Files.Changed.Any() ? string.Join(", ", task.Files.Changed) : "none")}");

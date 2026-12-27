@@ -60,7 +60,7 @@ sealed class Workspace(string root)
         }
     }
 
-    static Regex GlobToRegex(string glob)
+    internal static Regex GlobToRegex(string glob)
     {
         glob = glob.Trim().Replace('\\', '/');
         if (glob.StartsWith("./")) glob = glob[2..];
@@ -95,7 +95,8 @@ sealed class Workspace(string root)
 }
 
 /// <summary>What one task did to the files: guards against overwriting the work of others, and makes undo possible.</summary>
-sealed class FileSession(Workspace workspace)
+/// <param name="claim">Called before a file is changed. Refuses with a ToolException when the file belongs to another task.</param>
+sealed class FileSession(Workspace workspace, Action<string>? claim = null)
 {
     readonly Dictionary<string, string> _seen = new(StringComparer.OrdinalIgnoreCase);       // path, fingerprint when this task last saw it
     readonly Dictionary<string, (byte[]? Before, byte[]? After)> _changes = new(StringComparer.OrdinalIgnoreCase);
@@ -104,6 +105,10 @@ sealed class FileSession(Workspace workspace)
     readonly HashSet<string> _temporary = new(StringComparer.OrdinalIgnoreCase);
 
     public Workspace Workspace => workspace;
+
+    /// <summary>Takes a file for this task, until the task is over.</summary>
+    public void Claim(string full) => claim?.Invoke(full);
+
     public IEnumerable<string> Changed => _changes.Where(c => !_temporary.Contains(c.Key) && !Same(c.Value.Before, c.Value.After)).Select(c => workspace.Relative(c.Key));
 
     /// <summary>The lines of a file that were not there before this task.</summary>

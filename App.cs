@@ -82,8 +82,8 @@ sealed class App : IDisposable
         {
             yield return ($"{(t.State == State.Running ? Theme.Frame(Environment.TickCount64 / 1000.0) + " " + t.Activity.Doing : t.State.ToString().ToLowerInvariant())} · {t.Role.Name} · step {t.Activity.Steps} · {Time(t.Clock.Elapsed)} · {(t.Activity.Lane?.Length ?? 0) / 1000.0:F1}k context · {t.Activity.Lane?.Speed ?? 0:F0} t/s{(t.Files.Changed.Any() ? $" · changed {string.Join(", ", t.Files.Changed)}" : "")}", t.State == State.Running ? Color.Busy : Color.Dim);
             var plan = t.Toolbox?.Plan ?? [];
-            var current = plan.ToList().FindIndex(p => p.State != 'x');
-            for (var i = 0; i < plan.Count; i++) yield return ($"  {(plan[i].State == 'x' ? "✓" : i == current ? "▸" : " ")} {i + 1}. {plan[i].Text}", plan[i].State == 'x' ? Color.Dim : i == current ? Color.Task(t.Id) : Color.Text);
+            var current = plan.ToList().FindIndex(p => !p.IsOver);
+            for (var i = 0; i < plan.Count; i++) yield return ($"  {plan[i].Mark(i == current)} {i + 1}. {plan[i].Shown}", plan[i].IsOver ? Color.Dim : i == current ? Color.Task(t.Id) : Color.Text);
         }
     }
 
@@ -284,20 +284,22 @@ sealed class App : IDisposable
         }
         if (_busySince == 0) (_busySince, _writtenBefore) = (Stopwatch.GetTimestamp(), engine.Written);
         var busy = Stopwatch.GetElapsedTime(_busySince);
-        var tasks = team.Tasks.Where(t => !t.IsOver).ToList();
+        // Those that wait come last, so that they do not push a plan out of view.
+        var tasks = team.Tasks.Where(t => !t.IsOver).OrderBy(t => t.State == State.Waiting).ToList();
+        var working = tasks.Count(t => t.State == State.Running);
         yield return ($"{Theme.Frame(busy.TotalSeconds)} {(_screen.IsAsking ? "Waiting for your answer" : Words[(int)((busy.TotalSeconds / 12 + _busySince % 1000) % Words.Length)] + "…")} ({Time(busy)} · ↓ {Amount(engine.Written - _writtenBefore)} tokens{(team.CoordinatorBusy ? $" · coordinator {team.Activity.Doing}" : "")})", Color.Busy);
         if (download != "") yield return (download, Color.Accent);
         foreach (var task in tasks)
         {
             var color = Color.Task(task.Id);
-            if (task.State == State.Waiting) { yield return ($"○ {task.Id} {Cut(task.Title, 50)}: waiting", Color.Dim); continue; }
+            if (task.State == State.Waiting) { yield return ($"○ {task.Id} {Cut(task.Title, 50)}: waiting{(task.WaitsFor is > 0 and var other ? $" for task {other}" : "")}", Color.Dim); continue; }
             var (lane, plan) = (task.Activity.Lane, task.Toolbox?.Plan ?? []);
-            yield return ($"● {task.Id} {Cut(task.Title, 40)}: {task.Activity.Doing}  {Time(task.Clock.Elapsed)}{(plan.Count > 0 ? $"  {plan.Count(p => p.State == 'x')}/{plan.Count}" : "")}  {(lane?.Length ?? 0) / 1000.0:F1}k  {lane?.Speed ?? 0:F0} t/s", color);
-            // With one or two tasks there is room for the whole plan, otherwise only for the step it is at.
-            var current = Math.Max(0, plan.ToList().FindIndex(p => p.State != 'x'));
+            yield return ($"● {task.Id} {Cut(task.Title, 40)}: {task.Activity.Doing}  {Time(task.Clock.Elapsed)}{(plan.Count > 0 ? $"  {plan.Count(p => p.IsOver)}/{plan.Count}" : "")}  {(lane?.Length ?? 0) / 1000.0:F1}k  {lane?.Speed ?? 0:F0} t/s", color);
+            // With one or two tasks at work there is room for the whole plan, otherwise only for the step it is at.
+            var current = Math.Max(0, plan.ToList().FindIndex(p => !p.IsOver));
             for (var i = 0; i < plan.Count; i++)
-                if (tasks.Count <= 2 || i == current)
-                    yield return ($"    {(plan[i].State == 'x' ? "✓" : i == current ? "▸" : " ")} {i + 1}. {plan[i].Text}", plan[i].State == 'x' ? Color.Dim : i == current ? color : Color.Text);
+                if (working <= 2 || i == current)
+                    yield return ($"    {plan[i].Mark(i == current)} {i + 1}. {plan[i].Shown}", plan[i].IsOver ? Color.Dim : i == current ? color : Color.Text);
         }
     }
 
@@ -612,7 +614,7 @@ sealed class App : IDisposable
     void ShowTasks()
     {
         if (_team!.Tasks.Length == 0) Say("No tasks yet.", Color.Dim);
-        foreach (var t in _team.Tasks) _screen.PrintBox($"task {t.Id}", $"  {t.State.ToString().ToLowerInvariant(),-8} {t.Clock.Elapsed:m\\:ss}  {t.Role.Name}: {t.Title}{string.Concat(t.Files.Changed.Select(f => $"\n     {f}"))}{string.Concat((t.Toolbox?.Plan ?? []).Select((p, i) => $"\n     {(p.State == 'x' ? "✓" : " ")} {i + 1}. {p.Text}"))}", Color.Task(t.Id));
+        foreach (var t in _team.Tasks) _screen.PrintBox($"task {t.Id}", $"  {t.State.ToString().ToLowerInvariant(),-8} {t.Clock.Elapsed:m\\:ss}  {t.Role.Name}: {t.Title}{string.Concat(t.Files.Changed.Select(f => $"\n     {f}"))}{string.Concat((t.Toolbox?.Plan ?? []).Select((p, i) => $"\n     {p.Mark(false)} {i + 1}. {p.Shown}"))}", Color.Task(t.Id));
     }
 
     void Swap(WorkItem task, bool undo)

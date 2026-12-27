@@ -21,8 +21,10 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     /// <summary>Changed since the last command ran, so nobody knows yet whether it works.</summary>
     public IReadOnlyList<string> Unchecked => _unchecked;
 
-    /// <summary>The steps the agent planned for itself: ' ' is open, '~' busy, 'x' done.</summary>
-    public IReadOnlyList<(char State, string Text)> Plan { get; private set; } = [];
+    readonly WorkPlan _plan = new();
+
+    /// <summary>The steps the agent planned for itself.</summary>
+    public IReadOnlyList<PlanStep> Plan => _plan.Steps;
 
     /// <summary>What this task wrote to the changelog.</summary>
     public List<Changelog.Entry> Entries { get; } = [];
@@ -49,23 +51,16 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         return text.ToString();
     }
 
-    public string OpenSteps => string.Join('\n', Plan.Select((s, i) => (s, i)).Where(s => s.s.State != 'x').Select(s => $"{s.i + 1}. {s.s.Text}"));
+    public string OpenSteps => _plan.Open;
 
     int _changesSincePlan, _commandsSinceChange;
 
     string UpdatePlan(string text)
     {
-        // Some models write all steps behind each other.
-        text = Regex.Replace(text, @"(?<=\S)\s+(?=(\d+[.)]\s*)?\[[ ~xX]\]\s)", "\n");
-        var steps = Regex.Matches(text, @"^\s*(?:[-*]|\d+[.)])?\s*\[([ ~xX])\]\s*(?:\d+[.)]\s*)?(.+)$", RegexOptions.Multiline).Select(m => (char.ToLowerInvariant(m.Groups[1].Value[0]), m.Groups[2].Value.Trim())).Take(20).ToList();
-        if (steps.Count == 0) throw new ToolException("Write one step per line, such as:\n[x] Read the code\n[~] Change the form\n[ ] Build and test");
-        // Steps may be added or reworded, but not quietly dropped.
-        var lost = Plan.Count - steps.Count;
-        if (Plan.Count == 0) report("plan:\n" + string.Join('\n', steps.Select((step, i) => $"  {i + 1}. {step.Item2}")));
-        Plan = steps;
+        var (answer, news) = _plan.Update(text);
+        foreach (var line in news) report(line);
         _changesSincePlan = 0;
-        var next = steps.FirstOrDefault(s => s.Item1 != 'x').Item2;
-        return (lost > 0 ? $"The plan has {lost} steps fewer than before. Be sure that nothing was forgotten. " : "") + (next == null ? "All steps are done." : $"Noted. Now: {next}");
+        return answer;
     }
 
     /// <summary>Holds the agent to its plan: reminds it when it works on without keeping track.</summary>
@@ -105,6 +100,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         new("delete_file", "Deletes a file.", [new("path", "Path relative to the project folder")], async (a, c) =>
         {
             var full = Workspace.Resolve(a["path"], forWriting: true);
+            files.Claim(full);
             await permissions.Demand(who, "edit", "delete " + Workspace.Relative(full), c);
             files.Delete(full);
             Changed(full, $"deleted {Workspace.Relative(full)}");
@@ -122,8 +118,8 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
                 report($"changelog, {entry.Kind.ToLowerInvariant()}: {entry.Text}");
                 return Task.FromResult("Written.");
             })],
-        new("update_plan", "Keeps your plan: the numbered steps of this task, which the user sees live. Make it before you change anything, and send the whole plan again whenever a step starts or is done.",
-            [new("steps", "One step per line, in order, starting with [ ] for open, [~] for the one you are busy with, or [x] for done")], (a, _) => Task.FromResult(UpdatePlan(a.Lines("steps")))),
+        new("update_plan", "Keeps your plan: the numbered steps of this task, which the user sees live. Make it before you change anything, and send it again whenever a step starts or is done. The steps are fixed once the plan is made: you can only change their marks, and add new steps at the end.",
+            [new("steps", "One step per line, in order, starting with [ ] for open, [~] for the one you are busy with, or [x] for done. A step that turns out to be unnecessary: [-] the step | the reason")], (a, _) => Task.FromResult(UpdatePlan(a.Lines("steps")))),
     ];
 
     int _asked;
@@ -205,6 +201,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         var full = Workspace.Resolve(a["path"], forWriting: true);
         var content = a["content"];
         NotTheChangelog(full);
+        files.Claim(full);
         await permissions.Demand(who, "edit", Workspace.Relative(full), cancel);
         var isNew = !File.Exists(full);
         files.Write(full, content);
@@ -222,8 +219,9 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     async Task<string> Edit(ToolArguments a, CancellationToken cancel)
     {
         var full = Workspace.Resolve(a["path"], forWriting: true);
-        await permissions.Demand(who, "edit", Workspace.Relative(full), cancel);
         NotTheChangelog(full);
+        files.Claim(full);
+        await permissions.Demand(who, "edit", Workspace.Relative(full), cancel);
         var before = files.Read(full).ReplaceLineEndings("\n");
         var (oldText, newText) = (WithoutNumbers(a["old_text"].ReplaceLineEndings("\n")), WithoutNumbers(a["new_text"].ReplaceLineEndings("\n")));
         var after = Replace(before, oldText, newText, a.Flag("replace_all"));
