@@ -6,6 +6,7 @@ import pygame
 
 CELL, COLS, ROWS, TOP = 32, 21, 21, 48          # squares; COLS and ROWS are odd, as the maze needs that
 PLAYER_STEP, SAFE_TIME = 0.14, 2.0              # seconds per square; seconds without danger after a start
+POWER_TIME, POWERS = 6.0, 4                     # seconds that the ghosts can be eaten; how many large dots there are
 KEYS = {pygame.K_LEFT: (-1, 0), pygame.K_RIGHT: (1, 0), pygame.K_UP: (0, -1), pygame.K_DOWN: (0, 1)}
 MENU = ["Start", "Choose level", "Quit"]
 LEVELS = [                                       # everything that makes a level different
@@ -50,6 +51,9 @@ class Game:
         self.free = make_maze(level + 1, self.info["open"])
         self.player_start = (1, 1)
         self.dots = self.free - {self.player_start}
+        # The large dots: in the corners, as far as those are free.
+        corners = [(1, 1), (COLS - 2, 1), (1, ROWS - 2), (COLS - 2, ROWS - 2)][:POWERS]
+        self.powers = {min(self.dots, key=lambda s: abs(s[0] - x) + abs(s[1] - y)) for x, y in corners}
         self.place()
         self.state = "playing"
 
@@ -58,7 +62,8 @@ class Game:
         self.player, self.direction, self.wanted = self.player_start, (0, 0), (0, 0)
         far = self.distances(self.player_start)
         self.ghosts = sorted(self.free, key=lambda s: -far[s])[: self.info["ghosts"]]
-        self.player_wait, self.ghost_wait, self.safe = 0.0, 0.0, SAFE_TIME
+        self.homes = list(self.ghosts)
+        self.player_wait, self.ghost_wait, self.safe, self.power = 0.0, 0.0, SAFE_TIME, 0.0
 
     def distances(self, start: tuple[int, int]) -> dict[tuple[int, int], int]:
         found, todo = {start: 0}, deque([start])
@@ -105,7 +110,7 @@ class Game:
         """Moves everything by the time that passed, so the speed is the same on every computer."""
         if self.state != "playing":
             return
-        self.safe = max(0.0, self.safe - dt)
+        self.safe, self.power = max(0.0, self.safe - dt), max(0.0, self.power - dt)
         before = self.player
         self.player_wait += dt
         if self.player_wait >= PLAYER_STEP:
@@ -118,6 +123,9 @@ class Game:
             if self.player in self.dots:
                 self.dots.remove(self.player)
                 self.score += 10
+            if self.player in self.powers:
+                self.powers.remove(self.player)
+                self.power = POWER_TIME
         old = list(self.ghosts)
         self.ghost_wait += dt
         if self.ghost_wait >= self.info["ghost_step"]:
@@ -125,19 +133,25 @@ class Game:
             far = self.distances(self.player)
             self.ghosts = [self.step(g, far) for g in self.ghosts]
         # Also when they changed places, and so passed through each other.
-        hit = any(g == self.player or (g == before and o == self.player) for g, o in zip(self.ghosts, old))
-        if hit and self.safe == 0:
+        touched = [i for i, (g, o) in enumerate(zip(self.ghosts, old)) if g == self.player or (g == before and o == self.player)]
+        if touched and self.power > 0:
+            for i in touched:                              # eaten: it begins again at its own place
+                self.ghosts[i] = self.homes[i]
+                self.score += 200
+        elif touched and self.safe == 0:
             self.lives -= 1
             if self.lives == 0:
                 self.state = "game over"
             else:
                 self.place()
-        elif not self.dots:
+        if self.state == "playing" and not self.dots:
             self.state = "cleared" if self.level + 1 < len(LEVELS) else "won"
 
     def step(self, ghost: tuple[int, int], far: dict[tuple[int, int], int]) -> tuple[int, int]:
         ways = [(ghost[0] + dx, ghost[1] + dy) for dx, dy in KEYS.values() if (ghost[0] + dx, ghost[1] + dy) in self.free]
-        return min(ways, key=far.get) if random.random() < 0.7 else random.choice(ways)
+        if random.random() > 0.7:
+            return random.choice(ways)
+        return max(ways, key=far.get) if self.power > 0 else min(ways, key=far.get)      # runs away, or comes closer
 
 
 def draw(screen: pygame.Surface, game: Game, big: pygame.font.Font, small: pygame.font.Font) -> None:
@@ -155,11 +169,17 @@ def draw(screen: pygame.Surface, game: Game, big: pygame.font.Font, small: pygam
                     pygame.draw.rect(screen, game.info["wall"], (x * CELL, TOP + y * CELL, CELL, CELL), border_radius=6)
         place = lambda s: (s[0] * CELL + CELL // 2, TOP + s[1] * CELL + CELL // 2)
         for dot in game.dots:
-            pygame.draw.circle(screen, (255, 230, 170), place(dot), 3)
+            pygame.draw.circle(screen, (255, 230, 170), place(dot), 8 if dot in game.powers else 3)
         if game.safe == 0 or int(game.safe * 8) % 2:       # blinks while nothing can happen
-            pygame.draw.circle(screen, (255, 220, 40), place(game.player), CELL // 2 - 3)
+            (x, y), size = place(game.player), CELL // 2 - 3
+            pygame.draw.circle(screen, (255, 220, 40), (x, y), size)
+            (dx, dy), wide = game.direction, size * (0.7 if pygame.time.get_ticks() // 120 % 2 else 0.25)
+            if (dx, dy) != (0, 0):                         # the mouth, open in the direction it goes
+                edge = (x + dx * (size + 2), y + dy * (size + 2))
+                pygame.draw.polygon(screen, (12, 12, 20), [(x, y), (edge[0] + dy * wide, edge[1] + dx * wide), (edge[0] - dy * wide, edge[1] - dx * wide)])
         for ghost, color in zip(game.ghosts, GHOST_COLORS):
-            pygame.draw.circle(screen, color, place(ghost), CELL // 2 - 4)
+            weak = game.power > 2 or game.power > 0 and int(game.power * 6) % 2       # blinks when it is nearly over
+            pygame.draw.circle(screen, (70, 90, 255) if weak else color, place(ghost), CELL // 2 - 4)
         text(f"Score {game.score}     Lives {game.lives}     Level {game.level + 1}: {game.info['name']}", 14)
         if game.state == "paused":
             text("PAUSED", 300, big)

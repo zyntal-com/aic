@@ -37,6 +37,13 @@ for level in range(len(g.LEVELS)):
     assert game.state == ("cleared" if level + 1 < len(g.LEVELS) else "won"), game.state
     g.draw(screen, game, font, font)
 
+game.start()                                              # with power, the player eats the ghost
+game.safe, game.power, game.ghosts[0] = 0.0, 3.0, game.player
+points = game.score
+game.update(FRAME)
+assert game.lives == 3 and game.score == points + 200 and game.ghosts[0] == game.homes[0], "a ghost cannot be eaten"
+assert len(game.powers) == g.POWERS and game.powers <= game.dots, "the large dots are not there"
+
 game.start()
 frames(game, 300)                                         # standing still must end badly
 assert game.state == "game over" and game.lives == 0, (game.state, game.lives)

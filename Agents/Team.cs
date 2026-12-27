@@ -119,6 +119,7 @@ sealed partial class Team : IDisposable
         };
         _side = new(() => new SideChat(engine, engine[options.ParallelTasks + 2], options, SideInstructions(),
             say => new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, null, "/btw", say).Reading(), Situation));
+        Docker.Prepare();
         _loop = Task.Run(Listen);
     }
 
@@ -451,7 +452,7 @@ sealed partial class Team : IDisposable
 
         # Your surroundings
         - Windows 11. Commands run in {(Shell.Program.EndsWith("pwsh.exe", StringComparison.OrdinalIgnoreCase) ? "PowerShell 7" : "Windows PowerShell 5.1, which has no && and no ternary operator")}, in the project folder {_workspace.Root}. All paths are relative to it.
-        - Installed: {string.Join(", ", Known.Where(p => Shell.Find(p) != null))}. Not installed: {string.Join(", ", Known.Where(p => Shell.Find(p) == null))}. Do not install anything yourself.
+        - Installed: {string.Join(", ", Known.Where(p => Shell.Find(p) != null))}. Not installed: {string.Join(", ", Known.Where(p => Shell.Find(p) == null))}. Do not install anything yourself. {Docker.Advice}
         - Others may be working in the same project at the same time. Only change the files that belong to your task{(task.Territory.IsEmpty ? "" : $": {task.Territory}")}. {string.Concat(Tasks.Where(t => t != task && t.State == State.Running && t.CanWrite).Select(t => $"Task {t.Id} ({t.Title}) has {t.Territory} now. "))}If a build fails because of a file that is not yours, wait a moment and try again; do not repair it.
         - {(_git.IsRepository ? "This is a git repository. Use look_in_git to see why code is the way it is, or what changed. Do not commit, switch branches or throw changes away; the user does that." : "This project has no git repository.")}
         - Today is {DateTime.Now:d MMMM yyyy}.
@@ -470,7 +471,7 @@ sealed partial class Team : IDisposable
 
     /// <summary>A tested beginning for this task, as long as nothing of it is in the project yet.</summary>
     Document? StarterOf(WorkItem task) => task.CanWrite && _library.StarterFor(_looking.UserSaid) is { } starter
-        && !Directory.GetFiles(starter.Folder).Any(f => _workspace.Files(Path.GetFileName(f)).Any()) ? starter : null;
+        && _workspace.Files().Take(10).Count() < 10 && !Directory.GetFiles(starter.Folder).Any(f => _workspace.Files(Path.GetFileName(f)).Any()) ? starter : null;
 
     static readonly string[] Known = ["dotnet", "php", "composer", "node", "npm", "python", "git"];
 

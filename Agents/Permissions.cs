@@ -39,7 +39,7 @@ sealed partial class Permissions(Options options, Func<string, CancellationToken
         lock (_always) if (_always.Contains(key)) return;
 
         if (!canAsk) throw new ToolException("Nobody is here to approve this. Other commands will not be approved either: only building, testing and checking files is possible. Do not try variants. Use what is possible, and say in your report what was not tried.");
-        var question = kind switch { "command" => $"{who} wants to run: {subject}", "web" => $"{who} wants to read: {subject}", "mcp" => $"{who} wants to use: {subject}", _ => $"{who} wants to change: {subject}" };
+        var question = kind switch { "command" => $"{who} wants to run: {subject}", "web" when subject.StartsWith("search on ") => $"{who} wants to {subject}", "web" when subject.Contains(" and save it as ") => $"{who} wants to download: {subject}", "web" => $"{who} wants to read: {subject}", "mcp" => $"{who} wants to use: {subject}", _ => $"{who} wants to change: {subject}" };
         switch (await ask($"{question}\n(always = {covers})", cancel))
         {
             case Answer.No: throw new ToolException("The user said no to this. Do not try it again; find another way or explain why it is needed.");
@@ -59,6 +59,8 @@ sealed partial class Permissions(Options options, Func<string, CancellationToken
                 var words = subject.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 return !Chained().IsMatch(subject) && words.Length >= 2 && words[0].ToLowerInvariant() is "dotnet" or "npm" or "git" or "composer" or "cargo" or "go" && Subcommand().IsMatch(words[1])
                     ? ($"command {words[0]} {words[1]}".ToLowerInvariant(), $"every \"{words[0]} {words[1]} ...\"") : ("command " + subject, "exactly this command");
+            case "web" when subject.StartsWith("search on "): return ("web search", "every search");
+            case "web" when subject.Split(' ')[0] is var from && Uri.TryCreate(from, UriKind.Absolute, out var file) && subject.Contains(" and save it as "): return ("download " + file.Host.ToLowerInvariant(), $"every download from {file.Host}");
             case "web": return Uri.TryCreate(subject, UriKind.Absolute, out var uri) ? ("web " + uri.Host.ToLowerInvariant(), $"every page of {uri.Host}") : ("web " + subject, "exactly this address");
             case "mcp": return ("mcp " + subject.Split(' ')[0], $"every use of {subject.Split(' ')[0]}");
             default: return (kind, "every change in this project");
