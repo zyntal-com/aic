@@ -22,7 +22,8 @@
     "output": "_site",
     "template": [
       "default",
-      "modern"
+      "modern",
+      "template"
     ],
     "sitemap": {
       "baseUrl": "https://zyntal-com.github.io/aic/"
@@ -36,7 +37,9 @@
         "repo": "https://github.com/zyntal-com/aic",
         "branch": "main"
       },
-      "_appFooter": "aic is open source under the MIT license. Copyright (c) 2026 Zyntal.com"
+      "_appFooter": "aic is open source under the MIT license. Copyright (c) 2026 Zyntal.com",
+      "_appLogoPath": "images/logo.svg",
+      "_appFaviconPath": "images/logo.svg"
     }
   }
 }

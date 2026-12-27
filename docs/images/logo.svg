@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40" role="img" aria-label="aic">
+  <!-- A console prompt, and the four workers behind it. -->
+  <rect x="1" y="1" width="38" height="38" rx="9" fill="#24201e" stroke="#d9775a" stroke-width="2"/>
+  <path d="M9 12l8 8-8 8" fill="none" stroke="#ff9a76" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <g stroke-width="3" stroke-linecap="round">
+    <path d="M22 11h9" stroke="#56b6c2"/>
+    <path d="M22 17h6" stroke="#e5c07b"/>
+    <path d="M22 23h9" stroke="#c678dd"/>
+    <path d="M22 29h4" stroke="#87d787"/>
+  </g>
+</svg>
