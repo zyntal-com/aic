@@ -86,6 +86,11 @@ sealed class Gguf
     /// <summary>The largest context the model was made for.</summary>
     public int Context => (int)Number("context_length");
 
+    public int Layers => (int)Math.Clamp(Number("block_count"), 0, 1000);
+
+    /// <summary>Whether the model is made of many experts, of which only a few work on every word.</summary>
+    public bool HasExperts => Number("expert_count") > 1;
+
     /// <summary>
     /// About how much graphics memory it takes, in GB. Counted the way llama.cpp reserves it; on the models that were
     /// measured it is at most half a GB off.
@@ -111,7 +116,10 @@ sealed class Gguf
                 numbers += kv[i] * (Number("attention.key_length_swa", key) + Number("attention.value_length_swa", value)) * Math.Min(context, window * (options.ParallelTasks + 2) + 512);
             else numbers += kv[i] * (key + value) * context;
         var bytes = options.ContextPrecision == "f16" ? 2 : 34 / 32.0;
-        return fileSize / gb + numbers * bytes / gb + (interval > 1 ? 0.3 : 0) + 0.5 + Math.Max(0, options.ReadStep - 512) / 512.0 * 0.9;
+        // Of a model with experts nearly everything is in the experts, and only those move. Otherwise whole layers move, with their context.
+        var there = Math.Round(layers * options.InNormalMemory / 100.0) / Math.Max(1, layers);
+        var (weights, kept) = HasExperts ? (1 - there * 0.9, 1.0) : (1 - there, 1 - there);
+        return fileSize / gb * weights + numbers * kept * bytes / gb + (interval > 1 ? 0.3 : 0) + 0.5 + Math.Max(0, options.ReadStep - 512) / 512.0 * 0.9;
     }
 
     static readonly Lazy<byte[]> Engine = new(() =>

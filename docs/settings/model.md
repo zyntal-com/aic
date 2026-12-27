@@ -63,6 +63,14 @@ In the settings screen: 32k, 64k, 128k, 256k or 512k. A model that supports less
 How many tokens the graphics card reads in one go. `1024` reads long texts about 20 percent faster, but takes almost 1 GB more memory.
 `256` takes the least.
 
+### Part in normal memory
+
+`inNormalMemory` · 0 to 100 percent · default: `0`
+
+How much of the model is kept in the normal memory of the PC instead of on the graphics card. `0` is the fastest. Raise it a little at a time for a
+model that just does not fit, or for a smaller card. It costs the least with models made of experts, such as MiniCPM5, as only the experts move.
+With other models whole layers move, together with their part of the context. See [what it costs](../results.md).
+
 ### Memory limit in GB
 
 `maxVramGb` · 1 to 1000 · default: `12`

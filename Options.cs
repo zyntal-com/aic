@@ -34,6 +34,8 @@ sealed class Options
     public int CompressAt { get; set; } = 40;
     [About("How many tokens the graphics card reads in one go, 128 to 2048. 1024 reads long texts about 20 percent faster than 512, but takes almost 1 GB more memory.")]
     public int ReadStep { get; set; } = 512;
+    [About("How much of the model is kept in the normal memory of the PC instead of on the graphics card, in percent. 0 is the fastest. Raise it a little at a time for a model that just does not fit, or for a smaller card: every step is slower. Costs the least with models made of experts, such as MiniCPM5, as only the experts move.")]
+    public int InNormalMemory { get; set; }
     [About("Warns when a model with its context needs more graphics memory than this, in GB.")]
     public double MaxVramGb { get; set; } = 12;
     [About("How many tasks work at the same time, 1 to 4. More tasks than this wait their turn.")]
@@ -179,6 +181,7 @@ sealed class Options
         options.ParallelTasks = Math.Clamp(options.ParallelTasks, 1, 4);
         if (options.Changelog is not ("keep" or "dated")) options.Changelog = "off";
         if (!ThinkingLevels.Contains(options.Thinking)) options.Thinking = "auto";
+        options.InNormalMemory = Math.Clamp(options.InNormalMemory, 0, 100);
         options.RedFrom = Math.Clamp(options.RedFrom, 30, 98);
         options.CompressAt = Math.Clamp(options.CompressAt, 5, 95);
         options.ContextSize = Math.Max(options.ContextSize, 16384);

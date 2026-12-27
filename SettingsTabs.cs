@@ -38,6 +38,7 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
                 Choice(nameof(Options.ContextSize), "Size", ("32768", "32k"), ("65536", "64k"), ("131072", "128k"), ("262144", "256k"), ("524288", "512k, only for models that support it")) with { AsList = true, Mark = () => $"  ({options.ContextSize / 1024}k)" },
                 Choice(nameof(Options.ContextPrecision), "Precision", ("q8", ""), ("f16", "")),
                 Choice(nameof(Options.ReadStep), "Read step", ("256", "least memory"), ("512", ""), ("1024", "faster, almost 1 GB more"), ("2048", "takes over 2 GB more")) with { AsList = true },
+                Choice(nameof(Options.InNormalMemory), "Part in normal memory", ("0", "everything on the graphics card, the fastest"), ("10", "a little"), ("25", ""), ("50", "slow"), ("75", ""), ("100", "the slowest")) with { AsList = true, Mark = () => options.InNormalMemory == 0 ? "%" : "%  (slower)" },
                 Number(nameof(Options.MaxVramGb), "Memory limit in GB", 1, 1000),
             ]),
             new("Compression of long conversations",

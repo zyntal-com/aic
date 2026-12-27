@@ -658,6 +658,14 @@ public sealed class Tests : IDisposable
         };
         var model = Gguf.Read(new MemoryStream(FakeModel(values)))!;
         Assert.InRange(model.Memory((long)(sizeGb * (1 << 30)), new Options()), measured - 0.6, measured + 0.6);
+        // A part in normal memory takes less room on the graphics card, and never less than nothing.
+        var before = double.MaxValue;
+        foreach (var part in new[] { 0, 10, 50, 100 })
+        {
+            var now = model.Memory((long)(sizeGb * (1 << 30)), new Options { InNormalMemory = part });
+            Assert.InRange(now, 0, before - 0.1);
+            before = now;
+        }
     }
 
     [Fact]
@@ -1236,5 +1244,18 @@ public sealed class Tests : IDisposable
         Assert.True(Team.IsSameReading("Read Node.ts and describe ten important methods", "Read src/Node.ts", "Read Node.ts and describe top methods", "Open src/Node.ts completely"));
         Assert.False(Team.IsSameReading("Read Node.ts and describe top methods", "", "Read Controller.ts and describe top methods", ""));
         Assert.False(Team.IsSameReading("Study the login", "", "Study the login page", ""));   // nothing says that it is the same place
+    }
+
+    [Fact]
+    public void Results_never_fill_a_small_context()
+    {
+        Assert.Equal(60000, Toolbox.Bite(262144));
+        Assert.InRange(Toolbox.Bite(32768), 8000, 12000);
+        List<(string, string)> two = [("read_file", new string('a', 30000)), ("search", "short")];
+        Assert.Equal(two, Agent.Limited(two, 100000));
+        var cut = Agent.Limited(two, 16000);
+        Assert.StartsWith(new string('a', 8000) + "\n\n(Cut off here: 22000", cut[0].Item2);
+        Assert.Equal("short", cut[1].Item2);
+        Assert.True(Team.IsSameReading("Analyze Node.ts, ten most important methods", "see Driver.ts", "Read Node.ts and describe its ten most important methods", ""));
     }
 }

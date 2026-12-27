@@ -134,7 +134,7 @@ sealed partial class Team : IDisposable
             - Every file has one owner at a time. Name the files of every task in "files"; tasks that share a file take turns by themselves. Never start a second task for work that is already given out: to add something use tell_task, and to replace it use stop_task first.
             - For big work: a task of the reviewer role after the others is worthwhile. For small work it is not.
             - After you have started the tasks, tell the user in one sentence what happens now, and stop. You get a message when they are finished. Do not wait or check.
-            - When reports come in: tell the user briefly what was done and what they need to know, including what failed or was not tested. Only claim what a report says or what you looked up in the files. Do not start more work that nobody asked for, except to repair something that failed.
+            - When reports come in: tell the user briefly what was done and what they need to know, including what failed or was not tested. Never say that a task did something before its report is there. Only claim what a report says or what you looked up in the files. Do not start more work that nobody asked for, except to repair something that failed.
             - {(_options.Questions != "auto" && _screen.Interactive ? "If a request can be understood in very different ways, or an important decision is open (which database, which design, replace or keep), use ask_user before you start tasks: one question with 2 to 5 choices, the one you advise first. Do not ask about small things; choose and say what you chose." : "Nobody can answer questions now. Choose what is most sensible, and say what you chose.")}
             - Git: messages say how the repository stands when that changed. Look at the log or the diff when that explains something. Never commit or push; the user has /commit for that. Mention it when files that were already changed by the user are changed again.
             - When the user states a lasting wish about how they want to work, use remember.
@@ -146,7 +146,7 @@ sealed partial class Team : IDisposable
             {_memory.Describe()}
             {_library.ProjectRules()}
             # The project: {_workspace.Root}
-            {_workspace.Overview()}{Core()}
+            {_workspace.Overview(Math.Clamp(_engine.ContextSize / 1000, 20, 150))}{Core()}
             {(earlier == "" ? "" : $"\n# The conversation so far, from before a restart. All tasks in it are over\n{earlier}")}
             """;
     }
@@ -254,7 +254,9 @@ sealed partial class Team : IDisposable
     internal static bool IsSameReading(string title, string instructions, string otherTitle, string otherInstructions)
     {
         static HashSet<string> Names(string text) => [.. System.Text.RegularExpressions.Regex.Matches(text, @"[\w\-]+\.[a-zA-Z]\w{0,5}\b").Select(m => m.Value.ToLowerInvariant())];
-        var (a, b) = (Names(title + " " + instructions), Names(otherTitle + " " + otherInstructions));
+        // The title says what it is about; the instructions often name others in passing.
+        var (a, b) = (Names(title), Names(otherTitle));
+        if (a.Count == 0 || b.Count == 0) (a, b) = (Names(title + " " + instructions), Names(otherTitle + " " + otherInstructions));
         return a.Count > 0 && a.SetEquals(b) && WorkPlan.Alike(title, otherTitle);
     }
 
@@ -415,7 +417,7 @@ sealed partial class Team : IDisposable
         {string.Join("\n\n", practices.Select(p => p.Text + _style.Rules(p.Name)))}
 
         # The project
-        {_workspace.Overview()}{Core()}
+        {_workspace.Overview(Math.Clamp(_engine.ContextSize / 1000, 20, 150))}{Core()}
         """;
 
     static readonly string[] Known = ["dotnet", "php", "composer", "node", "npm", "python", "git"];

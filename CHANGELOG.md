@@ -14,6 +14,8 @@ A check of the whole project. **Please update: 0.1.0 has holes in what runs with
 - **A map of the code** for large projects. The agents find classes, methods and who uses them without reading whole files, and so can you with `/map`. It keeps itself up to date, and can be turned off.
 - The logo in large pixels while the model loads. Any key skips it, and `/settings` turns it off.
 - A logo, the same in the app, on its icon and in the documentation.
+- A part of the model can be kept in normal memory, for a larger model or a smaller graphics card. Off by default, as it is slower.
+- A page with [test results](docs/results.md).
 - Documentation of every setting, in the same groups as the settings screen.
 - `!command` runs in the background, and `Esc` stops it.
 - `aic --resume <name>` goes on with a certain conversation.
@@ -27,6 +29,10 @@ A check of the whole project. **Please update: 0.1.0 has holes in what runs with
 - While one task makes room in a full context, the others wait instead of stopping too.
 
 ### Fixed
+- When you ask to only look, nothing can be changed any more, and no workers are started to write reports.
+- With a nearly full context, the meter in the status line could stop a task.
+- With a small context fewer tasks work at the same time and files are read in smaller parts, instead of all tasks failing.
+- Commands for Linux are sent back to the worker, instead of asking you to approve something that cannot work here.
 - The screen and the agents could wait for each other for ever when a task failed on which another one waited.
 - `/compact` made the coordinator forget everything instead of summarising it.
 - A long list from Gemma, or many parameters from MiniCPM, could stop everything for minutes.

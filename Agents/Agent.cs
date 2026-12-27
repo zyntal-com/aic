@@ -166,6 +166,7 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
             }
             if (parsed.Problem != null) results[^1] = (results[^1].Item1, $"{results[^1].Item2}\n\n(A call after this one was cut off, so it was not carried out. {parsed.Problem})");
             if (Heard() is { } heard) results[^1] = (results[^1].Item1, $"{results[^1].Item2}\n\n({heard})");
+            results = Limited(results, engine.ContextSize / 2);
             _nextResults = results;
             _next = [.. engine.Format.Results(results, Thinking)];
             _nextText = string.Join("\n\n", results.Select(r => $"Result of {r.Item1}:\n{r.Item2}"));
@@ -186,6 +187,14 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
         _next = [.. isFirst ? [] : engine.Format.EndReply, .. _nextAsked];
         _nextText = message;
         _nextResults = [];
+    }
+
+    /// <summary>Several large results at once could fill the whole context, so together they may only be so long.</summary>
+    internal static List<(string, string)> Limited(List<(string Tool, string Result)> results, int most)
+    {
+        if (results.Sum(r => r.Result.Length) <= most) return results;
+        var each = most / results.Count;
+        return [.. results.Select(r => r.Result.Length <= each ? r : (r.Tool, $"{r.Result[..each]}\n\n(Cut off here: {r.Result.Length - each} characters did not fit. Ask for the rest in smaller parts, and for one thing at a time.)"))];
     }
 
     /// <summary>Keeps the conversation small while it grows. Shorter is also faster: reading slows down with everything that is already there.</summary>
@@ -356,6 +365,8 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
         return text.ToString();
     }
 
+    int _shrinks;
+
     /// <summary>Replaces the conversation by a summary of it, which frees the context.</summary>
     public async Task Shrink(CancellationToken cancel, string? unread = null)
     {
@@ -384,7 +395,7 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
             {(Assignment != null ? $"Your assignment:\n{Assignment}\n\n" : waiting != "" && _request != "" && _request != waiting ? $"The message that you are working on:\n{Shell.Shorten(_request, 24000)}\n\n" : "")}Your own notes about what happened so far:
             {summary}
 
-            {(waiting == "" ? "" : $"This came in last:\n{Shell.Shorten(waiting, 24000)}\n\nContinue. Do everything that was asked and is not done yet.")}
+            {(Assignment != null && ++_shrinks >= 4 && engine.ContextSize < 100000 ? $"You had to write these notes {_shrinks} times already: this work does not fit in your memory. Do not read again what the notes cover. Read at most one or two more parts, and then finish with your report: what you know, and honestly what you did not look at.\n\n" : "")}{(waiting == "" ? "" : $"This came in last:\n{Shell.Shorten(waiting, 24000)}\n\nContinue. Do everything that was asked and is not done yet.")}
             """;
         _nextAsked = [.. engine.Format.User(_notes, Thinking)];
         _next = [.. _nextAsked];

@@ -12,6 +12,7 @@
 | [Installing](installing.md) | install, update, remove, and where everything is |
 | [Using aic](using.md) | the keys, the commands, and how to get good results |
 | [Models](models.md) | which models work, how much memory they need, and what we measured |
+| [Test results](results.md) | what it really did, how fast, and what went wrong |
 | [Settings](settings/index.md) | every setting explained, in the same groups as the settings screen |
 | [Making it yours](customising.md) | style, best practices, roles, commands, skills, checks and MCP |
 | [Safety](safety.md) | what the agents may do, and what aic cannot protect you from |

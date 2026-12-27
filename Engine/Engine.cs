@@ -104,6 +104,12 @@ sealed class ModelEngine : IDisposable
             TypeK = cacheType, TypeV = cacheType,
             SwaFull = false,        // Gemma: nothing is ever rewound here, so the full history of its short-sighted layers is a waste
         };
+        if (options.InNormalMemory > 0 && Gguf.Read(file.Path) is { Layers: > 0 } about && (int)Math.Round(about.Layers * options.InNormalMemory / 100.0) is > 0 and var there)
+        {
+            // The last ones. With experts, only those: they are large, and few of them are used at a time.
+            if (about.HasExperts) settings.TensorBufferOverrides.Add(new($@"blk\.({string.Join('|', Enumerable.Range(about.Layers - there, there))})\.ffn_(up|down|gate|gate_up)_(ch)?exps", "CPU"));
+            else settings.GpuLayerCount = Math.Max(0, about.Layers - there);
+        }
         _model = LLamaWeights.LoadFromFile(settings);
         TrainedContext = _model.ContextSize;
         settings.ContextSize = (uint)Math.Min(options.ContextSize, TrainedContext);

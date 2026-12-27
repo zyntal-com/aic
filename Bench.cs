@@ -117,13 +117,15 @@ static class Bench
         var models = new Models(options);
         var chosen = names == null ? models.All() : [.. names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(n => models.Find(n) ?? throw new ArgumentException($"No model matches \"{n}\"."))];
         var results = Results();
+        // Not the result of the model itself, which the list of models shows.
+        string Key(ModelFile file) => options.InNormalMemory == 0 ? file.Name : $"{file.Name}, {options.InNormalMemory}% in normal memory";
         foreach (var file in chosen)
         {
             Console.WriteLine($"\n{file.Name}");
-            try { results[file.Name] = await Test(file, options); }
+            try { results[Key(file)] = await Test(file, options); }
             catch (Exception e) when (e is not OutOfMemoryException) { Console.WriteLine($"  does not work: {e.Message}"); continue; }
             Files.WriteSafely(ResultsFile, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
-            Console.WriteLine($"  {results[file.Name].Describe()}, {results[file.Name].Speed:F0} tokens per second in total");
+            Console.WriteLine($"  {results[Key(file)].Describe()}, {results[Key(file)].Speed:F0} tokens per second in total");
         }
         return 0;
     }

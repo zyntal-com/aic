@@ -129,14 +129,15 @@ sealed class App : IDisposable
     Team Working => _team ?? throw new InvalidOperationException("There is no model loaded. Choose one with /model, or change /settings.");
 
     /// <summary>What the model was loaded with. When this changes, it has to be loaded again.</summary>
-    (string, int, string, int, int, double) Needs => (_options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.Temperature);
-    (string Model, int Context, string Precision, int Step, int Tasks, double Temperature) _loaded;
+    (string, int, string, int, int, int, double) Needs => (_options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.InNormalMemory, _options.Temperature);
+    (string Model, int Context, string Precision, int Step, int Tasks, int InNormalMemory, double Temperature) _loaded;
 
     public static IEnumerable<string> Warnings(ModelEngine engine, Options options)
     {
         if (engine.ContextSize < options.ContextSize) yield return $"This model only supports {engine.TrainedContext / 1024}k of context, less than the {options.ContextSize / 1024}k you want.";
         if (Team.MostAtOnce(options, engine.ContextSize) is var most && most < options.ParallelTasks) yield return $"With {engine.ContextSize / 1024}k of context, {(most == 1 ? "one task works" : $"{most} tasks work")} at a time, so that each has enough room. The others wait for their turn.";
         if (engine.VramGb > options.MaxVramGb) yield return $"This is more than your limit of {options.MaxVramGb} GB. Choose a smaller version of this model, or a smaller context in /settings.";
+        if (options.InNormalMemory > 0) yield return $"{options.InNormalMemory}% of the model is in normal memory, so it is slower. With 0 at \"Part in normal memory\" in /settings everything is on the graphics card.";
         if (engine.FreeVramGb > 0 && engine.VramGb > engine.FreeVramGb) yield return $"Only {engine.FreeVramGb:F1} GB was free, so a part went to normal memory and it will be slow. Close other programs that use the graphics card.";
     }
 
@@ -575,7 +576,7 @@ sealed class App : IDisposable
         catch (Exception e) when (e is not OutOfMemoryException && worked.Model != null && Needs != worked)
         {
             Say($"This does not work: {e.Message}\nGoing back to the settings before.", Color.Error);
-            (_options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.Temperature) = worked;
+            (_options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.InNormalMemory, _options.Temperature) = worked;
             _options.Save();
             await Load();
         }

@@ -178,6 +178,9 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         return count == 0 ? "Nothing found." : found.ToString();
     }
 
+    /// <summary>The most characters to read in one go. With a small context a large bite would leave no room for the work itself.</summary>
+    internal static int Bite(int contextSize) => Math.Min(60000, contextSize / 3);
+
     string Read(ToolArguments a)
     {
         var full = Workspace.Resolve(a["path"]);
@@ -186,7 +189,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         var count = Math.Clamp(a.Number("line_count", 1500), 1, 1500);
         var text = new StringBuilder();
         var next = start;
-        for (; next < start + count && next <= lines.Length && text.Length < 60000; next++)
+        for (; next < start + count && next <= lines.Length && text.Length < Bite(options.ContextSize); next++)
         {
             var line = lines[next - 1];
             text.Append(next).Append('|').Append(line.Length > 2000 ? line[..2000] + "... (long line)" : line).Append('\n');

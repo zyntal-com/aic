@@ -57,6 +57,7 @@ all of them back, remove the file.
 | [`downloadFolder`](model.md#downloads-go-to) | Downloads go to | Model |
 | [`formatters`](tools.md#format-a-file-after-every-change) | Format a file after every change | Tools |
 | [`gitCommits`](git-and-docs.md#commit-after-the-work) | Commit after the work | Git & docs |
+| [`inNormalMemory`](model.md#part-in-normal-memory) | Part in normal memory | Model |
 | [`layout`](look.md#header-and-input) | Header and input | Look |
 | [`learnPreferences`](memory.md#learn-from-what-you-say) | Learn from what you say | Memory |
 | [`maxSteps`](agents.md#most-steps-per-task) | Most steps per task | Agents |
