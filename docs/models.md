@@ -3,6 +3,8 @@
 `/model` opens a screen with everything about models: what is on your PC and whether it fits, what we advise, a search on Hugging Face,
 which kinds work, and the downloads.
 
+![The models on this PC, and whether they fit](images/models.png)
+
 ## What we measured
 
 On a Radeon RX 9070 XT (16 GB), with 256k of context in 8 bits, December 2026:

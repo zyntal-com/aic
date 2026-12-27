@@ -1258,4 +1258,12 @@ public sealed class Tests : IDisposable
         Assert.Equal("short", cut[1].Item2);
         Assert.True(Team.IsSameReading("Analyze Node.ts, ten most important methods", "see Driver.ts", "Read Node.ts and describe its ten most important methods", ""));
     }
+
+    [Fact]
+    public void Leftovers_of_marks_are_no_steps()
+    {
+        var plan = new WorkPlan();
+        plan.Update("[ ] [ ]x]\n[x] Read the file. [done]\n[ ] Verify it (parse check).]]>\n[ ] Report the id, hidden-item handling]\n[ ] Look at array[0]");
+        Assert.Equal(["Read the file.", "Verify it (parse check).", "Report the id, hidden-item handling", "Look at array[0]"], plan.Steps.Select(s => s.Text));
+    }
 }

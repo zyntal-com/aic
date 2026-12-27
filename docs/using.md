@@ -4,6 +4,8 @@ Type what you want, in your own words. The coordinator looks at your project, gi
 outcome. You can go on typing while they work. Every file has one owner at a time: tasks that share a file take turns, and the same work is
 not started twice.
 
+![The outcome of two tasks](images/done.png)
+
 ## Keys
 
 | | |
@@ -18,6 +20,8 @@ not started twice.
 | `Esc` | back, stop your own `!command`, or interrupt the coordinator (`/stop` stops workers) |
 | `Ctrl+Enter` | a new line |
 | `Ctrl+C` twice | leave |
+
+![Looking into an agent while it writes](images/agent.png)
 
 ## Modes
 
@@ -40,6 +44,8 @@ by the model, costs no tokens, and only reads again what changed.
   in another language aic says so, and the agents search as usual.
 - It recognises declarations without compiling, so it can miss something unusual. Turn it off with *Map of the code* in `/settings`.
 
+![Where CommandClass is used in a large project](images/map.png)
+
 ## Commands
 
 | | |
@@ -58,6 +64,8 @@ by the model, costs no tokens, and only reads again what changed.
 | `/model`, `/get qwen coder` | switch, search and download models |
 | `/settings`, `/theme`, `/output` | everything else: see [Settings](settings/index.md) |
 | `/status`, `/stats`, `/update` | the model, your PC, a new version |
+
+![The commands, with completion](images/commands.png)
 
 ## Without the screen
 

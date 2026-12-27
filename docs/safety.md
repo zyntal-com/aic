@@ -16,6 +16,8 @@ A language model makes mistakes, and texts that it reads can mislead it. aic lim
 - **Web pages** are only read after you said yes. What stands on them is given to the model as information, not as an instruction.
 - **Commands end completely**, with everything they started, when they are done or take too long.
 
+![A question before a command runs](images/ask.png)
+
 ## What aic cannot do
 
 - **A command that you allow can do everything that you can do**, outside the project folder too. Read it before you say yes.

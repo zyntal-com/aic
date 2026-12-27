@@ -3,7 +3,7 @@
 What aic really did, on a real graphics card, with real work. Failures are here too.
 
 Everything on this page: Radeon RX 9070 XT (16 GB), Windows 11, Vulkan, context in 8 bits, thinking off unless it says otherwise. December 2026,
-with the version that becomes 0.2.0.
+with aic 0.2.0 while it was being finished.
 
 > [!NOTE]
 > These are single runs, by the makers of aic, and a model does not do the same thing twice. Take them as a first impression and not as a

@@ -2,6 +2,8 @@
 
 `/settings`, tab **Look**. Changes are seen at once.
 
+![The tab Look in the settings](../images/settings-look.png)
+
 ## Colours and movement
 
 ### Theme

@@ -4,6 +4,8 @@ Which language model aic uses, how much it can remember, and how much memory it 
 
 These settings load the model again, which takes a moment. If the new choice does not work, aic goes back to the one before.
 
+![The tab Model in the settings](../images/settings-model.png)
+
 ## The model
 
 ### Model

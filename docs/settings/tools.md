@@ -4,6 +4,8 @@ Programs that work together with aic, and updates. `/settings`, tab **Tools**.
 
 In commands here, `{file}` is the file that was changed. A command is skipped when its program is not installed.
 
+![The tab Tools in the settings](../images/settings-tools.png)
+
 ## Check a file after every change
 
 `checks` · a command for every extension · default: `{".php":"php -l {file}",".js":"node --check {file}",".mjs":"node --check {file}",".cjs":"node --check {file}",".py":"python -I -c \"import sys,ast;ast.parse(open(sys.argv[1],encoding='utf-8').read(),sys.argv[1])\" {file}"}`

@@ -2,6 +2,8 @@
 
 What aic remembers of you and your conversations. `/settings`, tab **Memory**. All of it stays on your PC.
 
+![The tab Memory in the settings](../images/settings-memory.png)
+
 ## Learning
 
 ### Learn from what you say

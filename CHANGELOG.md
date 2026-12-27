@@ -4,9 +4,19 @@ All notable changes to this project are written down in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-27
 
-A check of the whole project. **Please update: 0.1.0 has holes in what runs without asking.**
+**Please update: 0.1.0 could run some commands without asking you.** This version is the result of checking the whole project, and of the first tests with
+real work in a large project. [See what it did](https://github.com/zyntal-com/aic/blob/main/docs/results.md), also where it failed.
+
+The highlights:
+
+- **Finds its way in large projects.** A map of your code tells the agents where everything is. In a project with 1,165 code files it found the right method
+  in 10 seconds.
+- **Safer.** Only a short list of exact commands runs without asking, and "only look" now really means that nothing is changed.
+- **Does not freeze or forget.** Several ways to get stuck are gone, and `/compact` summarises instead of forgetting everything.
+- **Smaller cards.** A part of the model can live in normal memory, and a small context no longer makes all tasks fail.
+- **A face.** A logo, a start screen in large pixels, and [documentation of every setting](https://zyntal-com.github.io/aic/settings/).
 
 ### Added
 - Every file has one owner at a time: tasks that share a file take turns, and the same work is not started twice.
@@ -15,7 +25,7 @@ A check of the whole project. **Please update: 0.1.0 has holes in what runs with
 - The logo in large pixels while the model loads. Any key skips it, and `/settings` turns it off.
 - A logo, the same in the app, on its icon and in the documentation.
 - A part of the model can be kept in normal memory, for a larger model or a smaller graphics card. Off by default, as it is slower.
-- A page with [test results](docs/results.md).
+- A page with [test results](https://github.com/zyntal-com/aic/blob/main/docs/results.md).
 - Documentation of every setting, in the same groups as the settings screen.
 - `!command` runs in the background, and `Esc` stops it.
 - `aic --resume <name>` goes on with a certain conversation.

@@ -9,6 +9,8 @@ How your code should look, for every language. `/settings`, tab **Style**, or `/
 
 These choices are not in `options.json`. You can add your own: see [Making it yours](../customising.md#style).
 
+![The tab Style in the settings](../images/settings-style.png)
+
 ## All languages
 
 ### Language of comments

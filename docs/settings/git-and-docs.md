@@ -2,6 +2,8 @@
 
 `/settings`, tab **Git & docs**.
 
+![The tab Git & docs in the settings](../images/settings-git.png)
+
 ## Git
 
 ### Commit after the work

@@ -30,7 +30,7 @@ sealed class WorkPlan
         text = Regex.Replace(text, @"(?m)^([^\r\n]*\S)\s+\][ \t]*$", "$1");
         // Some models write all steps behind each other.
         text = Regex.Replace(text, @"(?<=\S)\s+(?=(\d+[.)]\s*)?\[[ ~xX-]\]\s)", "\n");
-        var sent = Regex.Matches(text, @"^\s*(?:[-*]\s+)?(?:(\d+)[.)])?\s*\[([ ~xX-])\]\s*(?:(\d+)[.)]\s*)?(.+)$", RegexOptions.Multiline).Select(m => Read(m)).ToList();
+        var sent = Regex.Matches(text, @"^\s*(?:[-*]\s+)?(?:(\d+)[.)])?\s*\[([ ~xX-])\]\s*(?:(\d+)[.)]\s*)?(.+)$", RegexOptions.Multiline).Select(m => Read(m)).Where(s => int.TryParse(s.Text, out _) || s.Text.Count(char.IsLetter) >= 2).ToList();
         if (sent.Count == 0) throw new ToolException("Write one step per line, such as:\n[x] Read the code\n[~] Change the form\n[ ] Build and test");
 
         var steps = Steps.ToList();
@@ -75,9 +75,17 @@ sealed class WorkPlan
 
     static (int Number, char State, string Text, string Why) Read(Match line)
     {
-        var (state, text, why) = (char.ToLowerInvariant(line.Groups[2].Value[0]), line.Groups[4].Value.Trim(), "");
+        var (state, text, why) = (char.ToLowerInvariant(line.Groups[2].Value[0]), Tidy(line.Groups[4].Value), "");
         if (state == '-' && Regex.Match(text, @"^(.+?)\s*(?:\||\(skipped:|\bbecause\b)\s*(.+?)\)?$") is { Success: true } reason) (text, why) = (reason.Groups[1].Value, reason.Groups[2].Value.Trim());
         return (int.TryParse(line.Groups[1].Value + line.Groups[3].Value, out var number) ? number : 0, state, text, why);
+    }
+
+    /// <summary>Without what is left of the marks and brackets that some models put around a step.</summary>
+    static string Tidy(string text)
+    {
+        text = Regex.Replace(text.Trim(), @"\s*(\]\]>|\[(done|x|~| )\])\s*$", "", RegexOptions.IgnoreCase);
+        while (text.EndsWith(']') && text.Count(c => c == ']') > text.Count(c => c == '[')) text = text[..^1].TrimEnd();
+        return text;
     }
 
     static string Plain(string text) => string.Join(' ', Words(text));

@@ -2,10 +2,12 @@
 
 **A team of AI programmers in your console, running completely on your own graphics card.**
 
-![Three workers at the same time](images/work.png)
+![The start of aic](images/start.gif)
 
 > [!WARNING]
 > **Highly experimental.** It uses small models, and those make mistakes. Look at what they write, and use it in projects that you can restore.
+
+![Three workers at the same time](images/work.png)
 
 | | |
 |---|---|

@@ -2,6 +2,8 @@
 
 What the agents may do by themselves. `/settings`, tab **Permissions**. Read [Safety](../safety.md) too: it says what aic cannot protect you from.
 
+![The tab Permissions in the settings](../images/settings-permissions.png)
+
 ## What the agents may do
 
 ### Change files, run commands, read web pages, use MCP tools

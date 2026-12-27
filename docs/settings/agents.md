@@ -2,6 +2,8 @@
 
 How the team works. `/settings`, tab **Agents**.
 
+![The tab Agents in the settings](../images/settings.png)
+
 ## Team
 
 ### Tasks at the same time

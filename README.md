@@ -17,9 +17,11 @@ project, plan, write code, run it, and repair their mistakes. The language model
 > **Highly experimental.** This was built in a very short time, and is tested on one PC. It uses small models, and those make mistakes:
 > look at what they write, above all where security matters. Use it in projects that you can restore, such as a git repository.
 
+<p align="center"><img src="docs/images/start.gif" width="720" alt="The start of aic: the logo falls into place while the model loads"></p>
+
 ![Three workers at the same time](docs/images/work.png)
 
-<p align="center"><em>Three workers at the same time. This is the demonstration: <code>aic --demo</code> shows it without a model.</em></p>
+<p align="center"><em>Three workers at the same time, each with a plan of its own. See <a href="docs/results.md">what came out of it</a>, and try the screen without a model: <code>aic --demo</code>.</em></p>
 
 ## Private and open
 
@@ -41,7 +43,8 @@ Commands that you let the agents run, and MCP servers that you add, can make con
 ## What you need
 
 - **Windows 10 or 11**, 64-bit
-- **A graphics card with 12 GB of memory or more**, and about 10 GB of free disk space for a model. With 8 GB a smaller model works.
+- **A graphics card with 12 GB of memory or more**, and about 10 GB of free disk space for a model. With 8 GB a smaller model works, or a part of it in
+  [normal memory](docs/settings/model.md#part-in-normal-memory).
 - **An AMD card, for now.** aic is made for AMD and tested on one card only: a **Radeon RX 9070 XT (16 GB)** with the normal driver.
   It uses Vulkan, which NVIDIA and Intel cards also have, so it may well work there, but nobody has tried. [Tell us](https://github.com/zyntal-com/aic/issues) if you do.
 
@@ -66,6 +69,8 @@ The first time, aic helps you to download a model. [More about installing, updat
 
 - **Work at the same time.** Up to four workers, each with its own conversation. `Tab` looks into them live, while they write.
 - **Stick to a plan.** Workers make numbered steps and are held to them. `/plan` studies first and changes nothing until you say `/go`.
+- **Find the way in large projects.** aic keeps a map of the code: where every class and function is, and who uses it. In a project with 1,165 code files
+  the right method was found [in 10 seconds](docs/results.md).
 - **Remember a lot.** 256k of context within 12 GB of graphics memory. Long conversations are compressed by themselves.
 - **Learn how you like it.** Say "from now on always ..." once. `/style` has choices per language, such as XML comments in C#, and aic
   checks many of them itself on every new line.
@@ -76,13 +81,17 @@ The first time, aic helps you to download a model. [More about installing, updat
 - **Switch models easily.** `/model` shows what you have and what fits, searches Hugging Face and downloads.
 - **Look good.** Eight themes, frames, meters for your PC, and an input that stays where it is.
 
-| ![An agent at work](docs/images/agent.png) | ![The settings](docs/images/settings.png) |
+| ![An agent at work](docs/images/agent.png) | ![A question before a command runs](docs/images/ask.png) |
 |:---:|:---:|
-| `Tab`: look into an agent | `/settings`: everything on one screen |
-| ![The model guide](docs/images/models.png) | ![The commands](docs/images/commands.png) |
-| `/model`: which models work, and which fit | `/`: all commands |
+| `Tab`: look into an agent while it writes | You see every command before it runs |
+| ![The map of the code](docs/images/map.png) | ![The outcome](docs/images/done.png) |
+| `/map`: where something is, and who uses it | Afterwards: what was done, and what was tested |
+| ![The model guide](docs/images/models.png) | ![The settings](docs/images/settings.png) |
+| `/model`: what you have, and what fits | `/settings`: everything on one screen |
 
 ## Documentation
+
+All of it is also on [zyntal-com.github.io/aic](https://zyntal-com.github.io/aic/), with a search.
 
 | | |
 |---|---|
