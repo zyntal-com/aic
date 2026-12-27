@@ -1127,4 +1127,30 @@ public sealed class Tests : IDisposable
             Assert.True(clock.ElapsedMilliseconds < 5000, $"{clock.ElapsedMilliseconds} ms");
         }
     }
+
+    [Fact]
+    public void Every_setting_is_documented_with_its_standard_value()
+    {
+        var folder = Path.Combine(Options.Home, "docs", "settings");
+        var text = string.Join('\n', Directory.GetFiles(folder, "*.md").Where(f => Path.GetFileName(f) != "index.md").Select(File.ReadAllText)).ReplaceLineEndings("\n");
+        var index = File.ReadAllText(Path.Combine(folder, "index.md"));
+        var json = new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        var standard = new Options();
+        foreach (var p in typeof(Options).GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.GetCustomAttribute<System.Text.Json.Serialization.JsonIgnoreAttribute>() == null))
+        {
+            var name = System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(p.Name);
+            var said = System.Text.RegularExpressions.Regex.Match(text, $"^`{name}` · .+ · default: `(.*)`$", System.Text.RegularExpressions.RegexOptions.Multiline);
+            Assert.True(said.Success, $"docs/settings says nothing about {name}.");
+            var value = System.Text.Json.JsonSerializer.Serialize(p.GetValue(standard), p.PropertyType, json);
+            Assert.Equal((name, value.Trim('"').Replace("\", \"", "\",\"")), (name, said.Groups[1].Value.Replace("\", \"", "\",\"")));
+            Assert.Contains($"[`{name}`]", index);
+        }
+        var style = File.ReadAllText(Path.Combine(folder, "style.md"));
+        foreach (var file in Directory.GetFiles(Path.Combine(Options.Home, "styles"), "*.json"))
+            foreach (var option in System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!["options"]!.AsArray())
+            {
+                Assert.Contains($"### {option!["label"]}\n", style.ReplaceLineEndings("\n"));
+                foreach (var choice in option["choices"]!.AsArray()) Assert.Contains($"| {choice!["name"]} |", style.Replace("&lt;", "<").Replace("&gt;", ">").Replace("\\|", "|"));
+            }
+    }
 }

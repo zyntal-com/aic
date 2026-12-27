@@ -88,6 +88,7 @@ The first time, aic helps you to download a model. [More about installing, updat
 | [Installing](docs/installing.md) | install, update, remove, and where everything is |
 | [Using aic](docs/using.md) | the keys, the commands, and how to get good results |
 | [Models](docs/models.md) | which models work, how much memory they need, and what we measured |
+| [Settings](docs/settings/index.md) | every setting explained, in the same groups as the settings screen |
 | [Making it yours](docs/customising.md) | style, best practices, roles, commands, skills, checks and MCP |
 | [Safety](docs/safety.md) | what the agents may do, and what aic cannot protect you from |
 | [How it works](docs/architecture.md) | for those who want to read or change the code |

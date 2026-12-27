@@ -1,0 +1,42 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/docfx/main/schemas/docfx.schema.json",
+  "build": {
+    "content": [
+      {
+        "files": [
+          "**/*.md",
+          "**/toc.yml"
+        ],
+        "exclude": [
+          "_site/**"
+        ]
+      }
+    ],
+    "resource": [
+      {
+        "files": [
+          "images/**"
+        ]
+      }
+    ],
+    "output": "_site",
+    "template": [
+      "default",
+      "modern"
+    ],
+    "sitemap": {
+      "baseUrl": "https://zyntal-com.github.io/aic/"
+    },
+    "globalMetadata": {
+      "_appName": "aic",
+      "_appTitle": "aic",
+      "_enableSearch": true,
+      "_disableContribution": false,
+      "_gitContribute": {
+        "repo": "https://github.com/zyntal-com/aic",
+        "branch": "main"
+      },
+      "_appFooter": "aic is open source under the MIT license. Copyright (c) 2026 Zyntal.com"
+    }
+  }
+}

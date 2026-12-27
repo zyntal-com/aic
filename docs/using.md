@@ -56,7 +56,7 @@ by the model, costs no tokens, and only reads again what changed.
 | `/memory`, `/remember`, `/forget` | what aic knows about you and the project |
 | `/new`, `/resume`, `/sessions`, `/compact` | conversations |
 | `/model`, `/get qwen coder` | switch, search and download models |
-| `/settings`, `/theme`, `/output` | everything else |
+| `/settings`, `/theme`, `/output` | everything else: see [Settings](settings/index.md) |
 | `/status`, `/stats`, `/update` | the model, your PC, a new version |
 
 ## Without the screen

@@ -1,6 +1,7 @@
 bin/
 obj/
 publish/
+docs/_site/
 native/
 models/
 logs/

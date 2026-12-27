@@ -9,7 +9,7 @@ irm https://raw.githubusercontent.com/zyntal-com/aic/main/install.ps1 | iex
 This downloads the newest release from GitHub, compares it with its checksum, unpacks it and puts `aic` on your PATH. It is for your
 Windows account only, so it needs no administrator rights. .NET is included.
 
-You would rather look first? Download [install.ps1](../install.ps1), read it, and run it. It has some options:
+You would rather look first? Download [install.ps1](https://github.com/zyntal-com/aic/blob/main/install.ps1), read it, and run it. It has some options:
 
 ```powershell
 .\install.ps1 -Version 0.1.0        # another version
