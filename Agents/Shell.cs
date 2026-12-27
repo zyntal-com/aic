@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -11,6 +12,29 @@ namespace AiCoding.Agents;
 /// </summary>
 static class Shell
 {
+    // What models write from habit, and what does the same here.
+    static readonly (Regex Form, string Instead)[] Bash =
+    [
+        (new(@"&&|\|\|"), "Instead of && put ; between commands, or run them one by one."),
+        (new(@"/dev/null"), "Instead of >/dev/null use | Out-Null, and 2>$null for errors."),
+        (new(@"\|\s*head\b"), "Instead of head use | Select-Object -First 20."),
+        (new(@"\|\s*tail\b"), "Instead of tail use | Select-Object -Last 20."),
+        (new(@"(^|[|;])\s*(grep|sed|awk|xargs)\b"), "Instead of grep use Select-String, or the tool search. Change files with the tools for that."),
+        (new(@"(^|[|;])\s*(cat|ls|rm|mkdir|cp)\s+-[a-zA-Z]{1,3}(\s|$)"), "Read files with read_file and look at folders with list_files. Options such as -n, -la, -rf and -p do not exist here."),
+        (new(@"(^|[|;])\s*(export\s+\w+=|touch\s|which\s|chmod\s)"), "export, touch, which and chmod do not exist here."),
+        (new(@"<<-?\s*\w+"), "There is no << here. Write a file with write_file."),
+    ];
+
+    /// <summary>What to use instead when a command was written for bash, or null when it is fine.</summary>
+    public static string? NotPowerShell(string command)
+    {
+        // What stands in quotes is for another program.
+        var bare = Regex.Replace(command, "\"(?:[^\"`]|`.)*\"|'[^']*'", "''");
+        // The programs of Git are the real ones.
+        var hints = Bash.Where(b => b.Form.IsMatch(bare) && !(b.Instead.Contains("grep") && Find("grep") != null)).Select(b => b.Instead).ToList();
+        return hints.Count == 0 ? null : $"This is Windows PowerShell 5.1 and not bash, so this was not run. {string.Join(' ', hints)}";
+    }
+
     static readonly SemaphoreSlim Builds = new(1);
 
     public static string Program { get; } = Find("pwsh") ?? Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");

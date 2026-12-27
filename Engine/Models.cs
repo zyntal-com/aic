@@ -5,7 +5,7 @@ namespace AiCoding.Engine;
 record ModelFile(string Path)
 {
     public string Name => global::System.IO.Path.GetFileNameWithoutExtension(Path);
-    public long Size => new FileInfo(Path).Length;
+    public long Size => File.Exists(Path) ? new FileInfo(Path).Length : 0;   // it may have been removed in the meantime
     public double SizeGb => Size / (double)(1 << 30);
 }
 

@@ -117,13 +117,15 @@ static class Bench
         var models = new Models(options);
         var chosen = names == null ? models.All() : [.. names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(n => models.Find(n) ?? throw new ArgumentException($"No model matches \"{n}\"."))];
         var results = Results();
+        // Not the result of the model itself, which the list of models shows.
+        string Key(ModelFile file) => options.InNormalMemory == 0 ? file.Name : $"{file.Name}, {options.InNormalMemory}% in normal memory";
         foreach (var file in chosen)
         {
             Console.WriteLine($"\n{file.Name}");
-            try { results[file.Name] = await Test(file, options); }
+            try { results[Key(file)] = await Test(file, options); }
             catch (Exception e) when (e is not OutOfMemoryException) { Console.WriteLine($"  does not work: {e.Message}"); continue; }
             Files.WriteSafely(ResultsFile, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
-            Console.WriteLine($"  {results[file.Name].Describe()}, {results[file.Name].Speed:F0} tokens per second in total");
+            Console.WriteLine($"  {results[Key(file)].Describe()}, {results[Key(file)].Speed:F0} tokens per second in total");
         }
         return 0;
     }
@@ -137,29 +139,29 @@ static class Bench
         var clock = Stopwatch.StartNew();
         var free = new SemaphoreSlim(options.ParallelTasks);
         var lanes = new System.Collections.Concurrent.ConcurrentBag<Lane>(Enumerable.Range(1, options.ParallelTasks).Select(i => engine[i]));
-        var written = 0;
+        var before = engine.Written;
         try
         {
             var passed = await Task.WhenAll(Challenges.Select(async (challenge, i) =>
             {
                 await free.WaitAsync();
                 lanes.TryTake(out var lane);
-                try { return await Solve(challenge, Path.Combine(root, $"{i}"), engine, lane!, options, n => Interlocked.Add(ref written, n)); }
+                try { return await Solve(challenge, Path.Combine(root, $"{i}"), engine, lane!, options); }
                 finally { await engine.Clear(lane!); lanes.Add(lane!); free.Release(); }
             }));
-            return new(passed.Count(p => p), passed.Length, clock.Elapsed.TotalSeconds, written / clock.Elapsed.TotalSeconds, engine.VramGb, engine.ContextSize, options.ThinkingBudget("coder", null) > 0);
+            return new(passed.Count(p => p), passed.Length, clock.Elapsed.TotalSeconds, (engine.Written - before) / clock.Elapsed.TotalSeconds, engine.VramGb, engine.ContextSize, options.ThinkingBudget("coder", null) > 0);
         }
         finally { try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* still in use; temporary anyway */ } }
     }
 
-    static async Task<bool> Solve(Challenge challenge, string folder, ModelEngine engine, Lane lane, Options options, Action<int> count)
+    static async Task<bool> Solve(Challenge challenge, string folder, ModelEngine engine, Lane lane, Options options)
     {
         Put(challenge.Files);
         var workspace = new Workspace(folder);
         var library = new Library(workspace);
         // Nobody is watching, so only harmless commands and running the program itself are possible.
         var careful = new Options { AllowedCommands = ["dotnet run", "node"], Checks = options.Checks };
-        var box = new Toolbox(new FileSession(workspace), new Permissions(careful, (_, _) => Task.FromResult(Answer.No), canAsk: false), careful, library, new LongTermMemory(workspace, withUser: false), new StyleGuide(workspace, withUser: false), new Git(workspace), new Changelog(workspace, careful), null, challenge.Name, _ => { });
+        var box = new Toolbox(new FileSession(workspace), new Permissions(careful, (_, _) => Task.FromResult(Answer.No), canAsk: false), careful, library, new LongTermMemory(workspace, withUser: false), new StyleGuide(workspace, withUser: false), new Git(workspace), new Changelog(workspace, careful), new CodeMap(workspace, careful), null, challenge.Name, _ => { });
         var role = library.Find("roles", "coder")?.Text ?? "You are a programmer.";
         var activity = new Agents.Activity();
         var checkedItself = false;
@@ -182,7 +184,6 @@ static class Bench
             if (code != 0) problem = Shell.Shorten(output, 400);
         }
         catch (Exception e) { problem = e is OperationCanceledException ? "took more than 6 minutes" : e.Message; }
-        count(engine.Count(agent.Log));
         var logs = Directory.CreateDirectory(Path.Combine(Options.UserFolder, "logs", "bench")).FullName;
         File.WriteAllText(Path.Combine(logs, $"{engine.File.Name} - {string.Concat(challenge.Name.Where(c => char.IsLetterOrDigit(c) || c == ' '))}.txt"), agent.Log + "\n" + problem);
         Console.WriteLine($"  {(problem == "" ? "passed" : "FAILED")}  {challenge.Name}, {clock.Elapsed.TotalSeconds:F0} s, {activity.Steps} steps{(problem == "" ? "" : "\n          " + problem.ReplaceLineEndings("\n          "))}");

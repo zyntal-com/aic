@@ -59,6 +59,7 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
     readonly List<Step> _steps = [];
     List<(string Tool, string Result)> _nextResults = [];
     int _lengthAfterTrim;
+    string? _notes;     // a summary that the model has not read yet
 
     readonly StringBuilder _log = new();
 
@@ -89,14 +90,11 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
 
     readonly StringBuilder _live = new();
 
-    /// <summary>The end of the conversation, with what is being written at this moment.</summary>
-    public string Recent(int most = 120000)
+    /// <summary>The end of the conversation, and apart from it what is being written at this moment. The first part only has to be read again when the version changed.</summary>
+    public (long Version, Func<string> Finished, string Live) Recent()
     {
-        lock (_log)
-        {
-            var start = Math.Max(0, _log.Length - most);
-            return _log.ToString(start, _log.Length - start) + (_live.Length > 0 ? $"\n── model ──\n{_live}" : "");
-        }
+        const int most = 120000;
+        lock (_log) return (_log.Length + 1, () => { lock (_log) return _log.ToString(Math.Max(0, _log.Length - most), Math.Min(most, _log.Length)); }, _live.Length > 0 ? $"\n── model ──\n{_live}" : "");
     }
 
     void Write(string who, string text) { lock (_log) _log.Append($"\n── {who} ──\n{text.Trim()}\n"); }
@@ -105,6 +103,9 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
 
     /// <summary>Tells the agent something while it works. It hears it after its current step.</summary>
     public void Tell(string message) => _heard.Enqueue(message);
+
+    /// <summary>What came too late to be heard.</summary>
+    public string Unheard => string.Join("\n", _heard);
 
     string? Heard()
     {
@@ -146,6 +147,7 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
                 return parsed.Visible;
             }
 
+            broken = 0;
             var results = new List<(string, string)>();
             foreach (var call in parsed.Calls)
             {
@@ -155,12 +157,16 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
                 var signature = $"{call.Name} {string.Join('|', call.Arguments.Select(a => a.Key + a.Value))} {result}";
                 recent.Add(signature);
                 var repeats = recent.TakeLast(12).Count(r => r == signature);
+                // After a real change the same test with the same answer is no circle.
+                if (repeats == 1 && call.Name is ("write_file" or "edit_file" or "delete_file") && !result.StartsWith("Error")) { recent.Clear(); recent.Add(signature); }
                 stuck |= repeats >= 6;
                 if (repeats >= 3) result += "\n\n(You already did exactly this, with the same result. Do something different.)";
                 results.Add((call.Name, result));
                 Write($"{call.Name} answered", result);
             }
+            if (parsed.Problem != null) results[^1] = (results[^1].Item1, $"{results[^1].Item2}\n\n(A call after this one was cut off, so it was not carried out. {parsed.Problem})");
             if (Heard() is { } heard) results[^1] = (results[^1].Item1, $"{results[^1].Item2}\n\n({heard})");
+            results = Limited(results, engine.ContextSize / 2);
             _nextResults = results;
             _next = [.. engine.Format.Results(results, Thinking)];
             _nextText = string.Join("\n\n", results.Select(r => $"Result of {r.Item1}:\n{r.Item2}"));
@@ -174,17 +180,29 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
     void Ask(string message)
     {
         Write("asked", message);
+        // Right after a summary, that and the message belong together: they are the first thing that the model reads.
+        var isFirst = lane.Length == 0 || _notes != null;
+        if (_notes != null) message = $"{_notes}\n\nNow this came in:\n{message}";
         _nextAsked = [.. engine.Format.User(message, Thinking)];
-        _next = [.. lane.Length == 0 ? [] : engine.Format.EndReply, .. _nextAsked];
+        _next = [.. isFirst ? [] : engine.Format.EndReply, .. _nextAsked];
         _nextText = message;
         _nextResults = [];
+    }
+
+    /// <summary>Several large results at once could fill the whole context, so together they may only be so long.</summary>
+    internal static List<(string, string)> Limited(List<(string Tool, string Result)> results, int most)
+    {
+        if (results.Sum(r => r.Result.Length) <= most) return results;
+        var each = most / results.Count;
+        return [.. results.Select(r => r.Result.Length <= each ? r : (r.Tool, $"{r.Result[..each]}\n\n(Cut off here: {r.Result.Length - each} characters did not fit. Ask for the rest in smaller parts, and for one thing at a time.)"))];
     }
 
     /// <summary>Keeps the conversation small while it grows. Shorter is also faster: reading slows down with everything that is already there.</summary>
     async Task Compress(CancellationToken cancel)
     {
-        var full = engine.ShouldShrink(lane);
-        if (!full && (Compression == "off" || lane.Length < CompressAt)) return;
+        var coming = _nextText.Length / 3;   // a large file that is about to be read counts too
+        var full = engine.ShouldShrink(lane, coming);
+        if (!full && (Compression == "off" || lane.Length + coming < CompressAt)) return;
         // First what costs nothing but some reading: old results of tools and old thoughts. When little was won by that last time, summarise.
         if (Compression == "smart" && await Trim(cancel)) return;
         // A conversation that is still long right after a summary would otherwise be summarised at every step.
@@ -233,21 +251,22 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
             var result = await tool.Run(new(call.Arguments), cancel);
             return result.Trim() == "" ? "(nothing)" : result;
         }
-        catch (ToolException e) { return "Error: " + e.Message; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or HttpRequestException or System.ComponentModel.Win32Exception) { return "Error: " + e.Message; }
+        // Whatever goes wrong in a tool, the worker can go on. Only the user can stop it.
+        catch (Exception e) when (!cancel.IsCancellationRequested) { return "Error: " + (e is OperationCanceledException ? "This took too long." : e.Message); }
     }
 
     async Task<string> Reply(CancellationToken cancel)
     {
         if (lane.Length == 0) engine.Append(lane, engine.Format.System(instructions, [.. tools.Select(t => t.Info)], Thinking));
+        var beforeInput = lane.Length;
         engine.Append(lane, _next);
-        _next = [];
+        (_next, _notes) = ([], null);
         var step = new Step { Asked = _nextResults.Count > 0 ? [] : _nextAsked, Results = _nextResults };
         var start = lane.Length;
 
         var reply = new StringBuilder();
         lock (_log) _live.Clear().Append(Thinking && engine.Format.StartsInThought ? "<think>\n" : "");
-        var (thoughts, shown, endedThought) = (0, 0, false);
+        var (thoughts, shown, endedThought, fulls) = (0, 0, false, 0);
         while (true)
         {
             // Even with thinking off some models open a short thought, or an empty one. That is no problem.
@@ -271,7 +290,13 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
                 Show(text);
                 return !(circling = pieces % 64 == 0 && IsCircling(text));
             }, cancel, Temperature);
-            cancel.ThrowIfCancellationRequested();
+            if (cancel.IsCancellationRequested)
+            {
+                // It stands in the conversation, so a later compression has to know about it.
+                (step.Reply, step.ReplyText) = (engine.Since(lane, Math.Min(start, lane.Length)), reply.ToString());
+                _steps.Add(step);
+                cancel.ThrowIfCancellationRequested();
+            }
 
             if (overthinking)
             {
@@ -285,12 +310,15 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
             }
             if (part.Reason == StopReason.ContextFull)
             {
+                if (++fulls > 2) throw new InvalidOperationException("The context is too small for this work. Choose a larger one in /settings, or let fewer tasks work at the same time.");
                 if (lane.Length < 4000) throw new InvalidOperationException("The context is full. Finish or stop another task first.");
                 var unread = _nextText;
                 if (unread.Length / 2 > engine.ContextSize) throw new InvalidOperationException("This is too much text to read at once.");
+                engine.Truncate(lane, beforeInput);   // it comes back below, as far as it fits
                 await Shrink(cancel, unread);
+                beforeInput = lane.Length;
                 engine.Append(lane, _next);
-                _next = [];
+                (_next, _notes) = ([], null);
                 step = new Step { Asked = _nextAsked };
                 start = lane.Length;
                 (thoughts, shown, endedThought) = (0, 0, false);
@@ -299,6 +327,7 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
             }
             (step.Reply, step.ReplyText) = (engine.Since(lane, start), reply.ToString());
             _steps.Add(step);
+            _nextText = "";   // answered now
             if (circling) reply.Append("\n(stopped: repeating itself)");
             Show(reply.ToString(), all: true);
             return reply.ToString();
@@ -307,7 +336,7 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
         void Show(string text, bool all = false)
         {
             if (OnText == null) return;
-            var visible = engine.Format.Parse(text, Thinking).Visible;
+            var visible = engine.Format.VisibleSoFar(text, Thinking);
             // The last few characters may turn out to be the start of a tool call.
             var until = all ? visible.Length : Math.Max(visible.LastIndexOf('\n') + 1, 0);
             if (until > shown) { OnText(visible[shown..until]); shown = until; }
@@ -324,10 +353,24 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
         return count >= 12;
     }
 
+    /// <summary>What happened last, taken from the conversation itself, for when no summary could be written.</summary>
+    string LastSteps()
+    {
+        var text = new StringBuilder("(No summary could be written. These were the last steps.)\n");
+        foreach (var step in _steps.TakeLast(12))
+        {
+            foreach (var (tool, result) in step.Results) text.Append($"{tool} answered: {Shell.Shorten(result, 300)}\n");
+            text.Append($"You: {Shell.Shorten(engine.Format.WithoutThoughts(step.ReplyText, Thinking)[0].Text, 500)}\n");
+        }
+        return text.ToString();
+    }
+
+    int _shrinks;
+
     /// <summary>Replaces the conversation by a summary of it, which frees the context.</summary>
     public async Task Shrink(CancellationToken cancel, string? unread = null)
     {
-        if (lane.Length == 0) return;
+        if (lane.Length == 0 || _notes != null) return;   // nothing new since the last summary
         activity.Doing = "summarising";
         var before = lane.Length;
         engine.Append(lane, [.. engine.Format.EndReply, .. engine.Format.User("""
@@ -340,18 +383,21 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
             """, false)]);
         var summary = engine.Format.Parse((await engine.Generate(lane, 3500, null, cancel, 0.3f, mayUseReserve: true)).Text, false).Visible;
         cancel.ThrowIfCancellationRequested();
+        // Never forget everything because the model had nothing to say.
+        if (summary.Length < 40) summary = LastSteps();
         await engine.Clear(lane);
         Write("summary", summary);
         engine.Append(lane, engine.Format.System(instructions, [.. tools.Select(t => t.Info)], Thinking));
         var waiting = unread ?? _nextText;
         _steps.Clear();
         _nextResults = [];
-        _nextAsked = [.. engine.Format.User($"""
-            {(Assignment != null ? $"Your assignment:\n{Assignment}\n\n" : _request != "" && _request != waiting ? $"The message that you are working on:\n{Shell.Shorten(_request, 24000)}\n\n" : "")}Your own notes about what happened so far:
+        _notes = $"""
+            {(Assignment != null ? $"Your assignment:\n{Assignment}\n\n" : waiting != "" && _request != "" && _request != waiting ? $"The message that you are working on:\n{Shell.Shorten(_request, 24000)}\n\n" : "")}Your own notes about what happened so far:
             {summary}
 
-            {(waiting == "" ? "Continue." : $"This came in last:\n{Shell.Shorten(waiting, 24000)}\n\nContinue. Do everything that was asked and is not done yet.")}
-            """, Thinking)];
+            {(Assignment != null && ++_shrinks >= 4 && engine.ContextSize < 100000 ? $"You had to write these notes {_shrinks} times already: this work does not fit in your memory. Do not read again what the notes cover. Read at most one or two more parts, and then finish with your report: what you know, and honestly what you did not look at.\n\n" : "")}{(waiting == "" ? "" : $"This came in last:\n{Shell.Shorten(waiting, 24000)}\n\nContinue. Do everything that was asked and is not done yet.")}
+            """;
+        _nextAsked = [.. engine.Format.User(_notes, Thinking)];
         _next = [.. _nextAsked];
         _lengthAfterTrim = lane.Length + summary.Length / 4;
         OnNotice?.Invoke($"summarised the conversation: {before / 1000.0:F0}k to {_lengthAfterTrim / 1000.0:F0}k tokens");

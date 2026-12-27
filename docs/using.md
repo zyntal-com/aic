@@ -1,7 +1,10 @@
 # Using aic
 
 Type what you want, in your own words. The coordinator looks at your project, gives the work to one or more workers, and tells you the
-outcome. You can go on typing while they work.
+outcome. You can go on typing while they work. Every file has one owner at a time: tasks that share a file take turns, and the same work is
+not started twice.
+
+![The outcome of two tasks](images/done.png)
 
 ## Keys
 
@@ -9,20 +12,39 @@ outcome. You can go on typing while they work.
 |---|---|
 | `/` | all commands, with completion |
 | `@name` | point at a file. Loose letters are enough: `@usrctl` finds `UserController.php` |
-| `!command` | run a PowerShell command yourself. The coordinator sees the output |
+| `!command` | run a PowerShell command yourself, in the background. The coordinator sees the output, and `Esc` stops it |
 | `Tab` | look into the agents, one after the other. What you type there goes to that agent |
 | `Shift+Tab` | switch between build, plan and auto |
 | `↑` `↓` | what you typed before, also after a restart. `Ctrl+R` searches in it |
 | `PgUp` `PgDn` | scroll. The mouse wheel works too |
-| `Esc` | back, or interrupt the coordinator (`/stop` stops workers) |
+| `Esc` | back, stop your own `!command`, or interrupt the coordinator (`/stop` stops workers) |
 | `Ctrl+Enter` | a new line |
 | `Ctrl+C` twice | leave |
+
+![Looking into an agent while it writes](images/agent.png)
 
 ## Modes
 
 - **build** changes files, and asks before it runs commands that can do harm.
 - **plan** only looks. It ends with a plan, and `/go` carries it out.
 - **auto** never asks. Only for projects that you can restore: see [safety](safety.md).
+
+Workers make numbered steps before they start, and you see them being ticked off. The steps stay as they are: a worker can add one at the end,
+or skip one with a reason, but not quietly rewrite or drop them.
+
+## Large projects
+
+aic keeps a map of your code: which classes, methods and functions there are, on which lines, and who uses them. The agents look things
+up in it (`find_code`, `code_map`) instead of reading whole files, which leaves more room for the work itself. The map is made by aic and not
+by the model, costs no tokens, and only reads again what changed.
+
+- `/map` shows what the project leans on the most, `/map CreateInvoice` where something is made and used, and `/map src/api` one folder.
+- `/map save` writes everything to `.aicoding\codemap.md`, for yourself or another tool.
+- It reads C#, PHP, JavaScript, TypeScript, Vue, Svelte, CSS, SCSS, SQL, Python, Java, Kotlin, Go, Rust, C, C++, PowerShell and SourcePawn. In a project
+  in another language aic says so, and the agents search as usual.
+- It recognises declarations without compiling, so it can miss something unusual. Turn it off with *Map of the code* in `/settings`.
+
+![Where CommandClass is used in a large project](images/map.png)
 
 ## Commands
 
@@ -40,8 +62,10 @@ outcome. You can go on typing while they work.
 | `/memory`, `/remember`, `/forget` | what aic knows about you and the project |
 | `/new`, `/resume`, `/sessions`, `/compact` | conversations |
 | `/model`, `/get qwen coder` | switch, search and download models |
-| `/settings`, `/theme`, `/output` | everything else |
+| `/settings`, `/theme`, `/output` | everything else: see [Settings](settings/index.md) |
 | `/status`, `/stats`, `/update` | the model, your PC, a new version |
+
+![The commands, with completion](images/commands.png)
 
 ## Without the screen
 

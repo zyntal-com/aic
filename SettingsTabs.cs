@@ -38,6 +38,7 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
                 Choice(nameof(Options.ContextSize), "Size", ("32768", "32k"), ("65536", "64k"), ("131072", "128k"), ("262144", "256k"), ("524288", "512k, only for models that support it")) with { AsList = true, Mark = () => $"  ({options.ContextSize / 1024}k)" },
                 Choice(nameof(Options.ContextPrecision), "Precision", ("q8", ""), ("f16", "")),
                 Choice(nameof(Options.ReadStep), "Read step", ("256", "least memory"), ("512", ""), ("1024", "faster, almost 1 GB more"), ("2048", "takes over 2 GB more")) with { AsList = true },
+                Choice(nameof(Options.InNormalMemory), "Part in normal memory", ("0", "everything on the graphics card, the fastest"), ("10", "a little"), ("25", ""), ("50", "slow"), ("75", ""), ("100", "the slowest")) with { AsList = true, Mark = () => options.InNormalMemory == 0 ? "%" : "%  (slower)" },
                 Number(nameof(Options.MaxVramGb), "Memory limit in GB", 1, 1000),
             ]),
             new("Compression of long conversations",
@@ -52,6 +53,7 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
             [
                 Choice(nameof(Options.ParallelTasks), "Tasks at the same time", ("1", ""), ("2", ""), ("3", ""), ("4", "")) with { AsList = true },
                 Choice(nameof(Options.Questions), "When in doubt", ("ask", ""), ("auto", "")),
+                Switch(nameof(Options.CodeMap), "Map of the code"),
                 Switch(nameof(Options.SelfCheck), "Check own work at the end"),
                 Number(nameof(Options.MaxSteps), "Most steps per task", 5, 1000),
             ]),
@@ -85,13 +87,14 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
         [
             new("Learning", [Switch(nameof(Options.LearnPreferences), "Learn from what you say"), new("Remember something", "One clear wish for all your projects. Start with project: for only this one.", () => "", Remember)]),
             new("Conversations", [Switch(nameof(Options.ResumeAtStart), "Go on with the last one at start"), Text(nameof(Options.SessionFolder), "Kept in")]),
-            new("What is remembered", [.. memory.All.Select((m, i) => new Setting(m.Text, m.Project ? "For this project. Choose forget to remove it." : "For all projects. Choose forget to remove it.", () => "keep", v => { if (v == "forget") memory.Forget(i + 1); }, [("keep", ""), ("forget", "removes it for good")]) { AsList = true })]),
+            new("What is remembered", [.. memory.All.Select(m => new Setting(m.Text, m.Project ? "For this project. Choose forget to remove it." : "For all projects. Choose forget to remove it.", () => "keep", v => { if (v == "forget") memory.Forget(m.Text); }, [("keep", ""), ("forget", "removes it for good")]) { AsList = true })]),
         ]),
         new("Look",
         [
             new("Colours and movement",
             [
                 Choice(nameof(Options.Theme), "Theme", [.. Theme.All.Select(t => (t.Name, $"{t.Frames[^1]}  {t.Description}"))]) with { AsList = true, Preview = Theme.Use },
+                Switch(nameof(Options.Splash), "Logo at the start"),
                 Switch(nameof(Options.Animations), "Animations"),
             ]),
             new("Screen", [Choice(nameof(Options.Layout), "Header and input", ("fixed", ""), ("flowing", ""))]),

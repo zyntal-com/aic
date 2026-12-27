@@ -11,7 +11,7 @@ using AiCoding.Ui;
 namespace AiCoding.Agents;
 
 /// <summary>The tools of one agent.</summary>
-sealed class Toolbox(FileSession files, Permissions permissions, Options options, Library library, LongTermMemory memory, StyleGuide style, Git git, Changelog changelog, Screen? screen, string who, Action<string> report, Action<string>? detail = null)
+sealed class Toolbox(FileSession files, Permissions permissions, Options options, Library library, LongTermMemory memory, StyleGuide style, Git git, Changelog changelog, CodeMap map, Screen? screen, string who, Action<string> report, Action<string>? detail = null)
 {
     readonly HashSet<string> _advised = [];
     readonly List<string> _unchecked = [];
@@ -21,8 +21,10 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     /// <summary>Changed since the last command ran, so nobody knows yet whether it works.</summary>
     public IReadOnlyList<string> Unchecked => _unchecked;
 
-    /// <summary>The steps the agent planned for itself: ' ' is open, '~' busy, 'x' done.</summary>
-    public IReadOnlyList<(char State, string Text)> Plan { get; private set; } = [];
+    readonly WorkPlan _plan = new();
+
+    /// <summary>The steps the agent planned for itself.</summary>
+    public IReadOnlyList<PlanStep> Plan => _plan.Steps;
 
     /// <summary>What this task wrote to the changelog.</summary>
     public List<Changelog.Entry> Entries { get; } = [];
@@ -49,23 +51,16 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         return text.ToString();
     }
 
-    public string OpenSteps => string.Join('\n', Plan.Select((s, i) => (s, i)).Where(s => s.s.State != 'x').Select(s => $"{s.i + 1}. {s.s.Text}"));
+    public string OpenSteps => _plan.Open;
 
     int _changesSincePlan, _commandsSinceChange;
 
     string UpdatePlan(string text)
     {
-        // Some models write all steps behind each other.
-        text = Regex.Replace(text, @"(?<=\S)\s+(?=(\d+[.)]\s*)?\[[ ~xX]\]\s)", "\n");
-        var steps = Regex.Matches(text, @"^\s*(?:[-*]|\d+[.)])?\s*\[([ ~xX])\]\s*(?:\d+[.)]\s*)?(.+)$", RegexOptions.Multiline).Select(m => (char.ToLowerInvariant(m.Groups[1].Value[0]), m.Groups[2].Value.Trim())).Take(20).ToList();
-        if (steps.Count == 0) throw new ToolException("Write one step per line, such as:\n[x] Read the code\n[~] Change the form\n[ ] Build and test");
-        // Steps may be added or reworded, but not quietly dropped.
-        var lost = Plan.Count - steps.Count;
-        if (Plan.Count == 0) report("plan:\n" + string.Join('\n', steps.Select((step, i) => $"  {i + 1}. {step.Item2}")));
-        Plan = steps;
+        var (answer, news) = _plan.Update(text);
+        foreach (var line in news) report(line);
         _changesSincePlan = 0;
-        var next = steps.FirstOrDefault(s => s.Item1 != 'x').Item2;
-        return (lost > 0 ? $"The plan has {lost} steps fewer than before. Be sure that nothing was forgotten. " : "") + (next == null ? "All steps are done." : $"Noted. Now: {next}");
+        return answer;
     }
 
     /// <summary>Holds the agent to its plan: reminds it when it works on without keeping track.</summary>
@@ -78,6 +73,13 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     [
         new("list_files", "Lists the files in the project. Build output and packages are left out.",
             [new("pattern", "Optional filter such as src/**/*.cs or *.php", Required: false)], (a, _) => Task.FromResult(List(a))),
+        .. !map.Works ? (Tool[])[] :
+        [
+            new("find_code", "Finds where a class, method or function is made, with its exact lines, and where it is used. The quickest way to find code: use this before search, and then read only those lines with read_file.",
+                [new("name", "The name, such as CreateInvoice or Invoice.Create. A part of a name works too")], (a, c) => Task.Run(() => { report($"looks for {a["name"].Trim()} in the map"); return map.Find(a["name"]); }, c)),
+            new("code_map", "Shows the classes and methods in a folder or file, with their lines, without reading the code itself. Good to get to know a large project: begin without a path and go deeper.",
+                [new("path", "Optional folder or file", Required: false)], (a, c) => Task.Run(() => { report($"looks at the map{(a.Optional("path") is { } p ? $" of {p.Trim()}" : "")}"); return map.Show(a.Optional("path")); }, c)),
+        ],
         new("search", "Searches the contents of the files in the project with a regular expression. Returns the matching lines with file name and line number.",
             [new("pattern", "The regular expression (.NET syntax, ignores case)"), new("files", "Optional filter such as src/**/*.cs", Required: false)], (a, c) => Task.Run(() => Search(a, c), c)),
         new("read_file", "Reads a file. Every line starts with its number and a bar, which are not part of the file.",
@@ -105,12 +107,13 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         new("delete_file", "Deletes a file.", [new("path", "Path relative to the project folder")], async (a, c) =>
         {
             var full = Workspace.Resolve(a["path"], forWriting: true);
+            files.Claim(full);
             await permissions.Demand(who, "edit", "delete " + Workspace.Relative(full), c);
             files.Delete(full);
             Changed(full, $"deleted {Workspace.Relative(full)}");
             return "Deleted.";
         }),
-        new("run_command", "Runs a PowerShell command in the project folder and returns its output. Use it to build, test and check. It cannot answer questions or keep a program running.",
+        new("run_command", "Runs a command in Windows PowerShell 5.1 (not bash) in the project folder and returns its output. Use it to build, test and check. It cannot answer questions or keep a program running.",
             [new("command", "The command"), new("timeout", "Seconds before it is stopped", "integer", false)], RunCommand),
         .. !changelog.IsOn ? (Tool[])[] : [new("add_to_changelog", "Writes one change to CHANGELOG.md, in the right place and form. The only way to change that file. Use it once for every change that a user of the project notices, when the work is done.",
             [new("kind", string.Join(", ", Changelog.Kinds)), new("text", "One sentence for the users of the project: what is different for them now, and not which files or functions changed")], (a, _) =>
@@ -122,8 +125,8 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
                 report($"changelog, {entry.Kind.ToLowerInvariant()}: {entry.Text}");
                 return Task.FromResult("Written.");
             })],
-        new("update_plan", "Keeps your plan: the numbered steps of this task, which the user sees live. Make it before you change anything, and send the whole plan again whenever a step starts or is done.",
-            [new("steps", "One step per line, in order, starting with [ ] for open, [~] for the one you are busy with, or [x] for done")], (a, _) => Task.FromResult(UpdatePlan(a.Lines("steps")))),
+        new("update_plan", "Keeps your plan: the numbered steps of this task, which the user sees live. Make it before you change anything, and send it again whenever a step starts or is done. The steps are fixed once the plan is made: you can only change their marks, and add new steps at the end.",
+            [new("steps", "One step per line, in order, starting with [ ] for open, [~] for the one you are busy with, or [x] for done. A step that turns out to be unnecessary: [-] the step | the reason")], (a, _) => Task.FromResult(UpdatePlan(a.Lines("steps")))),
     ];
 
     int _asked;
@@ -175,6 +178,9 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         return count == 0 ? "Nothing found." : found.ToString();
     }
 
+    /// <summary>The most characters to read in one go. With a small context a large bite would leave no room for the work itself.</summary>
+    internal static int Bite(int contextSize) => Math.Min(60000, contextSize / 3);
+
     string Read(ToolArguments a)
     {
         var full = Workspace.Resolve(a["path"]);
@@ -183,7 +189,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         var count = Math.Clamp(a.Number("line_count", 1500), 1, 1500);
         var text = new StringBuilder();
         var next = start;
-        for (; next < start + count && next <= lines.Length && text.Length < 60000; next++)
+        for (; next < start + count && next <= lines.Length && text.Length < Bite(options.ContextSize); next++)
         {
             var line = lines[next - 1];
             text.Append(next).Append('|').Append(line.Length > 2000 ? line[..2000] + "... (long line)" : line).Append('\n');
@@ -205,6 +211,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         var full = Workspace.Resolve(a["path"], forWriting: true);
         var content = a["content"];
         NotTheChangelog(full);
+        files.Claim(full);
         await permissions.Demand(who, "edit", Workspace.Relative(full), cancel);
         var isNew = !File.Exists(full);
         files.Write(full, content);
@@ -222,8 +229,9 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     async Task<string> Edit(ToolArguments a, CancellationToken cancel)
     {
         var full = Workspace.Resolve(a["path"], forWriting: true);
-        await permissions.Demand(who, "edit", Workspace.Relative(full), cancel);
         NotTheChangelog(full);
+        files.Claim(full);
+        await permissions.Demand(who, "edit", Workspace.Relative(full), cancel);
         var before = files.Read(full).ReplaceLineEndings("\n");
         var (oldText, newText) = (WithoutNumbers(a["old_text"].ReplaceLineEndings("\n")), WithoutNumbers(a["new_text"].ReplaceLineEndings("\n")));
         var after = Replace(before, oldText, newText, a.Flag("replace_all"));
@@ -255,7 +263,10 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
             static string Indent(string line) => line[..(line.Length - line.TrimStart().Length)];
             var first = Array.FindIndex(wanted, w => w.Trim() != "");
             var (has, should) = (Indent(wanted[first]), Indent(lines[at + first]));
-            var moved = newText.Trim('\n').Split('\n').Select(l => l.Trim() == "" ? "" : l.StartsWith(has) ? should + l[has.Length..] : l);
+            // The deeper lines have to follow too, when the model wrote spaces in a file with tabs.
+            var unit = should.Length > 0 && has.Length % should.Length == 0 && has.Length > 0 ? has.Length / should.Length : 4;
+            string Deeper(string rest) => should.StartsWith('\t') && rest.StartsWith(' ') ? new string('\t', Indent(rest).Length / unit) + rest.TrimStart(' ') : rest;
+            var moved = newText.Trim('\n').Split('\n').Select(l => l.Trim() == "" ? "" : l.StartsWith(has) ? should + Deeper(l[has.Length..]) : l);
             return string.Join('\n', [.. lines[..at], .. moved, .. lines[(at + wanted.Length)..]]);
         }
 
@@ -340,6 +351,10 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     async Task<string> RunCommand(ToolArguments a, CancellationToken cancel)
     {
         var command = a["command"].Trim();
+        // Before the user is asked to approve something that cannot work.
+        if (Shell.NotPowerShell(command) is { } hint) throw new ToolException(hint);
+        // There is a tool for this, which can be undone and needs no question.
+        if (Regex.IsMatch(command, @"^(rm|del|erase|ri|Remove-Item)(\s+-(Force|f|Path|LiteralPath))*(\s*,?\s*(?!-)['""]?[\w./\\-]+\.\w+['""]?)+(\s+-Force)?$", RegexOptions.IgnoreCase)) throw new ToolException("Use the tool delete_file for this, once for every file. It needs no approval, and the user can undo it.");
         await permissions.Demand(who, "command", command, cancel);
         var clock = Stopwatch.StartNew();
         report($"$ {command}");

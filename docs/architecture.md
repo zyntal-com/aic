@@ -31,6 +31,12 @@ wishes that you really said.
 
 **Only our own markup may contain control tokens.** A file that happens to contain the end mark of a conversation is read as plain text.
 
+**Every file has one owner.** A task says which files are its own, and tasks that would meet take turns. That is simpler and safer than
+putting changes together afterwards.
+
+**What runs without asking is a short list of exact forms**, and everything else asks. A pattern that tries to recognise what is dangerous
+always forgets something.
+
 **The screen writes only what changed**, in one piece. That is why it does not flicker.
 
 ## The engine
@@ -44,5 +50,5 @@ two together, and the checksum with them.
 2. Put `x.y.z` in `version.txt`.
 3. Push to `main`.
 
-`.github/workflows/release.yml` sees that the version is new, runs the tests, builds, tries the installer, signs where the files come from,
-and publishes. Every installed aic hears about it within a day.
+`.github/workflows/release.yml` sees that the version is new, runs the tests, builds and tries the installer in a job that may
+not write anything. A second job signs where the files come from, and publishes. Every installed aic hears about it within a day.

@@ -47,7 +47,7 @@ sealed partial class Screen
     PanelState? _panel;
 
     /// <summary>Something else covers the conversation now.</summary>
-    bool IsCovered => _page != null || _panel != null;
+    bool IsCovered => _page != null || _panel != null || _splash != null;
 
     /// <summary>Opens the settings and returns when the user closes them.</summary>
     /// <param name="build">Makes the tabs. Called again after every change.</param>
@@ -216,10 +216,9 @@ sealed partial class Screen
                 if (selected && panel.Typing is { } typing)
                 {
                     var text = typing.ToString();
-                    var start = 0;
-                    while (Width(text[start..panel.Cursor]) > room - 1) start++;
+                    var start = StartOf(text, panel.Cursor, room - 1);
                     cursor = (body.Count, 4 + label + Width(text[start..panel.Cursor]));
-                    body.Add($" {Color.Accent}›{Color.Off} {Pad(Clean(setting.Label), label)} {Color.Warning}{Fit(text[start..], room)}{Color.Off}");
+                    body.Add($" {Color.Accent}›{Color.Off} {Pad(Clean(setting.Label), label)} {Color.Warning}{Fit(text[start..Math.Min(text.Length, start + room * 2)], room)}{Color.Off}");
                     continue;
                 }
                 var value = Clean(setting.Value()).Replace('\n', ' ');

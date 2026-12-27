@@ -70,7 +70,7 @@ sealed class ModelTabs(Options options, Models models, Downloads downloads, Scre
         })];
     }
 
-    Setting Folder() => new("Downloads go to", "In %TEMP% Windows may clean up models that were not used for a while. Choose another folder to keep them for good. Models that are there already are not moved.", () => options.DownloadFolder, v =>
+    Setting Folder() => new("Downloads go to", "One model is several GB, so choose another disk when this one is full. Models that are there already are not moved.", () => options.DownloadFolder, v =>
     {
         if (v == "") throw new ArgumentException("Type a folder.");
         options.DownloadFolder = v;

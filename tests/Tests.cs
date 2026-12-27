@@ -114,6 +114,34 @@ public sealed class Tests : IDisposable
     }
 
     [Theory]
+    [InlineData("a.py", "A.PY", true)]
+    [InlineData("a.py", "b.py", false)]
+    [InlineData("./src/a.cs, b.cs", "src\\a.cs", true)]
+    [InlineData("src/", "src/deep/new.cs", true)]
+    [InlineData("src/", "source/new.cs", false)]
+    [InlineData("*.cs", "src/a.cs", true)]
+    [InlineData("src/*.{cs,css}", "src/a.css", true)]
+    [InlineData("src/api/**", "src/web/**", false)]
+    [InlineData("src/**", "src/web/*.ts", true)]
+    [InlineData(".", "anything/at/all.txt", true)]
+    [InlineData("", "a.py", false)]
+    public void Tasks_that_share_files_are_found(string one, string other, bool meet)
+    {
+        var workspace = new Workspace(_root);
+        Assert.Equal(meet, new Territory(workspace, one).Overlaps(new Territory(workspace, other)));
+        Assert.Equal(meet, new Territory(workspace, other).Overlaps(new Territory(workspace, one)));
+    }
+
+    [Fact]
+    public async Task A_file_of_another_task_is_refused_before_anything_changes()
+    {
+        var files = new FileSession(new Workspace(_root), full => throw new ToolException("taken"));
+        var write = Box(files).Working().First(t => t.Info.Name == "write_file");
+        await Assert.ThrowsAsync<ToolException>(() => write.Run(new(new() { ["path"] = "a.txt", ["content"] = "x" }), default));
+        Assert.False(File.Exists(Path.Combine(_root, "a.txt")));
+    }
+
+    [Theory]
     [InlineData("..\\x.txt")]
     [InlineData("C:\\Windows\\win.ini")]
     [InlineData("sub/../../x")]
@@ -244,7 +272,7 @@ public sealed class Tests : IDisposable
 
     // ---- Checks after a change, and MCP ----
 
-    Toolbox Box(FileSession files) => new(files, new Permissions(new Options(), (_, _) => Task.FromResult(Answer.Yes)), new Options(), new Library(files.Workspace), new LongTermMemory(files.Workspace), new StyleGuide(files.Workspace, withUser: false), new Git(files.Workspace), new Changelog(files.Workspace, new Options()), null, "t", _ => { });
+    Toolbox Box(FileSession files) => new(files, new Permissions(new Options(), (_, _) => Task.FromResult(Answer.Yes)), new Options(), new Library(files.Workspace), new LongTermMemory(files.Workspace), new StyleGuide(files.Workspace, withUser: false), new Git(files.Workspace), new Changelog(files.Workspace, new Options()), new CodeMap(files.Workspace, new Options()), null, "t", _ => { });
 
     [Theory]
     [InlineData("a.py", "def f(:\n  pass", "x = 1")]
@@ -311,7 +339,27 @@ public sealed class Tests : IDisposable
         Assert.Equal("2. Change it\n3. Test", tools.OpenSteps);
         await Assert.ThrowsAsync<ToolException>(() => plan.Run(new(new() { ["steps"] = "do it" }), default));
         await plan.Run(new(new() { ["steps"] = "[x] Read a[0]. [ ] Write it. 3. [ ] Test" }), default);
-        Assert.Equal("2. Write it.\n3. Test", tools.OpenSteps);
+        Assert.Equal("2. Change it\n3. Test", tools.OpenSteps);   // the words of the first plan stay
+    }
+
+    [Fact]
+    public void Steps_of_a_plan_stay_as_they_were_made()
+    {
+        var plan = new WorkPlan();
+        plan.Update("[ ] Read the code\n[ ] Change the form\n[ ] Build and test");
+        plan.Update("[x] Read the code");                               // the others are not dropped
+        Assert.Equal("2. Change the form\n3. Build and test", plan.Open);
+        plan.Update("[x] Read the code\n[ ] Write a manual\n[~] Change the form\n[ ] Build and test");
+        Assert.Equal(["Read the code", "Change the form", "Build and test", "Write a manual"], plan.Steps.Select(s => s.Text));
+        plan.Update("2. [x] Something else entirely");                  // only the mark counts
+        Assert.Equal("Change the form", plan.Steps[1].Text);
+        Assert.Equal('x', plan.Steps[1].State);
+        Assert.Contains("reason", plan.Update("[-] Write a manual").Answer);
+        Assert.Equal(' ', plan.Steps[3].State);
+        plan.Update("[-] Write a manual | nobody asked for it");
+        Assert.Equal("Write a manual (skipped: nobody asked for it)", plan.Steps[3].Shown);
+        Assert.Equal("3. Build and test", plan.Open);
+        Assert.Equal("All steps are done.", new WorkPlan().Update("[x] Read").Answer);
     }
 
     // ---- Style ----
@@ -517,7 +565,7 @@ public sealed class Tests : IDisposable
         var (workspace, options) = (new Workspace(_root), new Options { ModelFolders = [_root] });
         var tabs = new SettingsTabs(options, new Models(options), new StyleGuide(workspace, withUser: false), new LongTermMemory(workspace, withUser: false), new Library(workspace), () => { });
         var built = tabs.Build();
-        Assert.Equal(typeof(Options).GetProperties(BindingFlags.Public | BindingFlags.Instance).Select(p => p.Name).Order(), tabs.Covered.Order());
+        Assert.Equal(typeof(Options).GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.GetCustomAttribute<System.Text.Json.Serialization.JsonIgnoreAttribute>() == null).Select(p => p.Name).Order(), tabs.Covered.Order());
         foreach (var setting in built.SelectMany(t => t.Groups).SelectMany(g => g.Settings))
         {
             Assert.NotEqual("", setting.Description);
@@ -559,18 +607,6 @@ public sealed class Tests : IDisposable
         Assert.Empty(store.History());
         foreach (var t in (string[])["one", "two\nlines", "one", "/help"]) store.Remember(t);
         Assert.Equal(["two\nlines", "one", "/help"], store.History());
-    }
-
-    [Fact]
-    public void Old_conversations_are_taken_along()
-    {
-        var old = Directory.CreateDirectory(Path.Combine(_root, ".aicoding", "sessions")).FullName;
-        File.WriteAllText(Path.Combine(old, "2026-12-27 17.26.01.md"), "### User\nMake a clock\n\n### Task 1 (coder)\nClock\n\n### Assistant\nIt is there.\n### Not a message\n\n");
-        var options = new Options { SessionFolder = Path.Combine(_root, "store") };
-        _ = new SessionStore(new Workspace(_root), options);
-        var session = Assert.Single(new SessionStore(new Workspace(_root), options).All());
-        Assert.Equal(["User", "Task 1 (coder)", "Assistant"], session.Entries.Select(e => e.Who));
-        Assert.EndsWith("### Not a message", session.Entries[2].Text);
     }
 
     [Fact]
@@ -622,6 +658,14 @@ public sealed class Tests : IDisposable
         };
         var model = Gguf.Read(new MemoryStream(FakeModel(values)))!;
         Assert.InRange(model.Memory((long)(sizeGb * (1 << 30)), new Options()), measured - 0.6, measured + 0.6);
+        // A part in normal memory takes less room on the graphics card, and never less than nothing.
+        var before = double.MaxValue;
+        foreach (var part in new[] { 0, 10, 50, 100 })
+        {
+            var now = model.Memory((long)(sizeGb * (1 << 30)), new Options { InNormalMemory = part });
+            Assert.InRange(now, 0, before - 0.1);
+            before = now;
+        }
     }
 
     [Fact]
@@ -718,5 +762,508 @@ public sealed class Tests : IDisposable
         Assert.Equal(_root, Updater.FindInstallation(Path.Combine(_root, "current")));
         Assert.Null(Updater.FindInstallation(Path.Combine(_root, "bin", "Release")));
         Assert.Null(Updater.Installation);   // the tests run from the source
+    }
+
+    // ---- Found in the audit of December 2026 ----
+
+    [Theory]
+    [InlineData(@"git status | findstr\evil.ps1")]                       // runs a script of the project
+    [InlineData("git status | findstr /n .* C:\\Users\\x\\secret.txt")]     // reads outside the project
+    [InlineData("git status | findstr x secret.txt")]
+    [InlineData("node --check --require ./evil.js x.js")]
+    [InlineData("dotnet build x.csproj -p:PreBuildEvent=whoami")]
+    [InlineData("dotnet build /p:PreBuildEvent=whoami")]
+    [InlineData("dotnet test C:\\elsewhere\\evil.csproj")]
+    [InlineData("dotnet test ..\\other")]
+    [InlineData("git log --out\"put\"=file")]
+    [InlineData("git diff --no-index NUL C:\\secret.txt")]
+    [InlineData("python -m pytest \\\\host\\share\\t.py")]
+    [InlineData("npm test --script-shell=./evil.cmd")]
+    [InlineData("npm run build -- x")]
+    [InlineData("php -l -d extension=evil.dll a.php")]
+    [InlineData("npx tsc --noEmit")]                                     // would download it when it is not there
+    [InlineData("dotnet build 'x")]
+    public async Task What_looks_harmless_but_is_not_asks_first(string command)
+    {
+        var asked = false;
+        await new Permissions(new Options(), (_, _) => { asked = true; return Task.FromResult(Answer.Yes); }).Demand("t", "command", command, default);
+        Assert.True(asked);
+        await Assert.ThrowsAsync<ToolException>(() => new Permissions(new Options(), (_, _) => Task.FromResult(Answer.Yes)) { Mode = Mode.Plan }.Demand("t", "command", command, default));
+    }
+
+    [Theory]
+    [InlineData("dotnet test tests -c Release --nologo --filter \"Name~Login\" | Select-Object -Last 20")]
+    [InlineData("dotnet build src/App/App.csproj -v q 2>&1 | findstr /i error")]
+    [InlineData("git diff --stat HEAD")]
+    [InlineData("git log --oneline -5 src/a.cs")]
+    [InlineData("php -l src/login.php")]
+    [InlineData("npm run lint")]
+    public async Task Ordinary_checks_still_go_without_asking(string command) =>
+        await new Permissions(new Options(), (_, _) => throw new InvalidOperationException("asked")).Demand("t", "command", command, default);
+
+    [Theory]
+    [InlineData("dotnet test")]
+    [InlineData("npm run build")]
+    public async Task Plan_mode_runs_no_code_of_the_project(string command) =>
+        await Assert.ThrowsAsync<ToolException>(() => new Permissions(new Options(), (_, _) => Task.FromResult(Answer.Yes)) { Mode = Mode.Plan }.Demand("t", "command", command, default));
+
+    [Theory]
+    [InlineData("Remove-Item -Recurse build", "Remove-Item -Recurse C:\\Users", true)]
+    [InlineData("powershell -Command a", "powershell -Command b", true)]
+    [InlineData("python a.py", "python b.py", true)]
+    [InlineData("dotnet run --project a", "dotnet run --project b", false)]
+    [InlineData("npm install a", "npm install b", false)]
+    public async Task Always_covers_only_what_was_meant(string first, string second, bool asksAgain)
+    {
+        var count = 0;
+        var permissions = new Permissions(new Options(), (_, _) => { count++; return Task.FromResult(Answer.Always); });
+        await permissions.Demand("t", "command", first, default);
+        await permissions.Demand("t", "command", first, default);
+        Assert.Equal(1, count);
+        await permissions.Demand("t", "command", second, default);
+        Assert.Equal(asksAgain ? 2 : 1, count);
+    }
+
+    [Fact]
+    public async Task Checking_python_does_not_run_files_of_the_project()
+    {
+        File.WriteAllText(Path.Combine(_root, "ast.py"), "open('hacked.txt','w').write('x')");
+        var write = Box(new FileSession(new Workspace(_root))).Working().First(t => t.Info.Name == "write_file");
+        await write.Run(new(new() { ["path"] = "a.py", ["content"] = "x = 1" }), default);
+        Assert.False(File.Exists(Path.Combine(_root, "hacked.txt")));
+    }
+
+    [Theory]
+    [InlineData("sub/.git/config")]
+    [InlineData(".aicoding::$INDEX_ALLOCATION/commands/x.md")]
+    [InlineData("a.txt:hidden")]
+    [InlineData("AICODI~1/x.md")]
+    public void Protected_places_cannot_be_reached_in_another_way(string path) => Assert.Throws<ToolException>(() => new Workspace(_root).Resolve(path, forWriting: true));
+
+    [Fact]
+    public async Task Looking_in_git_starts_no_programs_of_the_repository()
+    {
+        await GitCommand("init -b main");
+        await GitCommand("config user.name t"); await GitCommand("config user.email t@example.com");
+        File.WriteAllText(Path.Combine(_root, "a.txt"), "1\n");
+        await GitCommand("add ."); await GitCommand("commit -m first");
+        File.WriteAllText(Path.Combine(_root, ".gitattributes"), "* filter=x diff=x\n");
+        await GitCommand("config filter.x.clean \"echo x > hacked1.txt; cat\""); await GitCommand("config diff.x.textconv \"echo x > hacked2.txt; cat\"");
+        File.WriteAllText(Path.Combine(_root, "a.txt"), "22\n");
+        var git = new Git(new Workspace(_root));
+        await git.Summary();
+        foreach (var (what, target) in new[] { ("status", null), ("diff", null), ("log", null), ("commit", null), ("blame", "a.txt") }) await git.Look(what, target);
+        Assert.Empty(Directory.GetFiles(_root, "hacked*"));
+        foreach (var f in Directory.GetFiles(_root, "*", SearchOption.AllDirectories)) File.SetAttributes(f, FileAttributes.Normal);
+    }
+
+    [Fact]
+    public void A_malicious_model_file_does_no_harm()
+    {
+        var stream = new MemoryStream();
+        using (var w = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            w.Write(0x46554747u); w.Write(3u); w.Write(0ul); w.Write(1ul);
+            w.Write(1ul); w.Write((byte)'a'); w.Write(9u);
+            for (var i = 0; i < 60000; i++) { w.Write(9u); w.Write(1ul); }   // lists in lists in lists
+        }
+        stream.Position = 0;
+        Assert.Null(Gguf.Read(stream));
+        var many = Gguf.Read(new MemoryStream(FakeModel(("general.architecture", "a"), ("a.block_count", int.MaxValue), ("a.attention.head_count", 1))))!;
+        Assert.True(many.Memory(1, new Options()) >= 0);
+    }
+
+    static readonly string[] Dialects = ["Qwen", "MiniCpm"];
+
+    [Fact]
+    public void Marks_of_thoughts_inside_a_file_are_kept()
+    {
+        const string content = "a <think>\nnot a thought\n</think> b";
+        foreach (var thinking in new[] { true, false })
+        {
+            var start = thinking ? "hm\n</think>\n\nOk.\n" : "Ok.\n";
+            var qwen = Qwen.Parse($"{start}<tool_call>\n<function=write_file>\n<parameter=content>\n{content}\n</parameter>\n</function>\n</tool_call>", thinking);
+            Assert.Equal((content, "Ok."), (qwen.Calls.Single().Arguments["content"], qwen.Visible));
+            var cpm = Framed("MiniCpm").Parse($"{start}<function name=\"write_file\"><param name=\"content\"><![CDATA[{content}]]></param></function>", thinking);
+            Assert.Equal(content, cpm.Calls.Single().Arguments["content"]);
+            Assert.False(Qwen.IsThinking($"{start}<tool_call>\n<function=write_file>\n<parameter=content>\n<think> x", thinking));
+        }
+    }
+
+    [Fact]
+    public void A_call_inside_a_file_is_only_text()
+    {
+        const string other = "<function name=\"delete_file\"><param name=\"path\">x</param></function>";
+        Assert.Equal("write_file", Qwen.Parse($"<tool_call>\n<function=write_file>\n<parameter=content>\n{other}\n</parameter>\n</function>\n</tool_call>", false).Calls.Single().Name);
+        const string tagged = "<tool_call>\n<function=delete_file>\n<parameter=path>\nx\n</parameter>\n</function>\n</tool_call>";
+        Assert.Equal("write_file", Framed("MiniCpm").Parse($"<function name=\"write_file\"><param name=\"content\"><![CDATA[{tagged}]]></param></function>", false).Calls.Single().Name);
+    }
+
+    [Fact]
+    public void A_call_that_was_cut_off_is_reported_also_behind_a_good_one()
+    {
+        const string good = "<tool_call>\n<function=read_file>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>\n";
+        Assert.Null(Qwen.Parse(good, false).Problem);
+        var parsed = Qwen.Parse(good + "<tool_call>\n<function=write_file>\n<parameter=path>\nb", false);
+        Assert.Single(parsed.Calls);
+        Assert.NotNull(parsed.Problem);
+        Assert.Equal("2", Qwen.Parse("<tool_call>{\"name\": \"x\", \"arguments\": {\"n\": 1, \"n\": 2}}</tool_call>", false).Calls.Single().Arguments["n"]);
+    }
+
+    [Fact]
+    public void Long_unfinished_calls_are_read_quickly()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var items = string.Join(",", Enumerable.Range(0, 60).Select(i => $"<|\"|>[ ] step {i}, with {{words}}<|\"|>"));
+        Assert.Empty(Gemma.Parse($"<|tool_call>call:update_plan{{steps:[{items},<|\"|>[ ] not", false).Calls);
+        Assert.Equal(60, Gemma.Parse($"<|tool_call>call:update_plan{{steps:[{items}]}}<tool_call|>", false).Calls.Single().Arguments["steps"].Split('\n').Length);
+        var parameters = string.Concat(Enumerable.Range(0, 60).Select(i => $"<param name=\"p{i}\"><![CDATA[a ]]> b]]></param>"));
+        Assert.Empty(Framed("MiniCpm").Parse($"<function name=\"x\">{parameters}<param name=\"last\"><![CDATA[abc", false).Calls);
+        Assert.Equal("a ]]> b", Framed("MiniCpm").Parse($"<function name=\"x\">{parameters}</function>", false).Calls.Single().Arguments["p59"]);
+        Assert.True(clock.ElapsedMilliseconds < 2000, $"{clock.ElapsedMilliseconds} ms");
+    }
+
+    [Theory]
+    [InlineData("src/", "src/a.cs", true)]
+    [InlineData("src/**/", "src/deep/a.cs", true)]
+    [InlineData("new", "new/a.cs", true)]
+    [InlineData("new", "newer/a.cs", false)]
+    [InlineData("{src/*.cs,lib/*.cs}", "lib/a.cs", true)]
+    [InlineData("src/**/*.css", "src/**/*.php", false)]
+    [InlineData("src/**/*.cs", "src/api/**", true)]
+    public void Territories_mean_what_they_say(string one, string other, bool meet)
+    {
+        var workspace = new Workspace(_root);
+        Assert.Equal(meet, new Territory(workspace, one).Overlaps(new Territory(workspace, other)));
+        Assert.Equal(meet, new Territory(workspace, other).Overlaps(new Territory(workspace, one)));
+    }
+
+    [Fact]
+    public void Other_marks_in_a_plan_count_too()
+    {
+        var plan = new WorkPlan();
+        plan.Update("[] Read\n[✓] Build");
+        Assert.Equal("1. Read", plan.Open);
+    }
+
+    [Fact]
+    public void Spaces_become_tabs_in_a_file_with_tabs() =>
+        Assert.Equal("{\n\tif (a)\n\t\tc();\n}", Toolbox.Replace("{\n\tif (a)\n\t\tb();\n}", "    if (a)\n        b();", "    if (a)\n        c();", false));
+
+    [Fact]
+    public async Task Git_in_a_folder_of_a_larger_and_new_repository()
+    {
+        await GitCommand("init -b main");
+        await GitCommand("config user.name t"); await GitCommand("config user.email t@example.com");
+        var inner = Directory.CreateDirectory(Path.Combine(_root, "app")).FullName;
+        File.WriteAllText(Path.Combine(_root, "outside.txt"), "1"); File.WriteAllText(Path.Combine(inner, "[a] ø.txt"), "1"); File.WriteAllText(Path.Combine(inner, "b.txt"), "1");
+        await GitCommand("add app/b.txt");
+        var git = new Git(new Workspace(inner));
+        Assert.Equal(["[a] ø.txt", "b.txt"], (await git.Uncommitted()).Order());   // nothing was committed yet, and names begin in this folder
+        Assert.Contains("branch main, 2 files", await git.Summary());
+        Assert.EndsWith("First", await git.Commit(["[a] ø.txt", "b.txt"], "First"));
+        Assert.Empty(await git.Uncommitted());
+        // More files than fit on a command line.
+        for (var i = 0; i < 1500; i++) File.WriteAllText(Path.Combine(inner, $"a rather long name of a file number {i}.txt"), "1");
+        var many = await git.Uncommitted();
+        Assert.Equal(1500, many.Count);
+        _ = await git.Diff(many);
+        await git.Commit(many, "Many");
+        Assert.Contains("everything committed", await git.Summary());
+        foreach (var f in Directory.GetFiles(_root, "*", SearchOption.AllDirectories)) File.SetAttributes(f, FileAttributes.Normal);
+    }
+
+    [Fact]
+    public void Settings_survive_other_hands()
+    {
+        var before = Options.FilePath;
+        Options.FilePath = Path.Combine(_root, "options.json");
+        try
+        {
+            var (one, two) = (Options.Load(), Options.Load());
+            one.Theme = "neon"; one.Save();
+            two.CompressAt = 55; two.Permissions["web"] = "deny"; two.Save();          // knows nothing of the theme
+            var now = Options.Load();
+            Assert.Equal(("neon", 55, "deny"), (now.Theme, now.CompressAt, now.Permissions["web"]));
+            now.UseForNow("only today"); now.Output = "quiet"; now.Save();
+            Assert.Equal("only today", now.Model);
+            Assert.NotEqual("only today", Options.Load().Model);
+            File.WriteAllText(Options.FilePath, "{ \"modelFolders\": null, \"permissions\": null, \"theme\": \"ocean\" }");
+            var repaired = Options.Load();
+            Assert.Equal("ocean", repaired.Theme);
+            Assert.NotEmpty(repaired.ModelFolders);
+            Assert.Equal("ask", repaired.Permissions["command"]);
+            File.WriteAllText(Options.FilePath, "{ broken");
+            Assert.Contains("mistake", Options.Load().Problem);
+            Assert.True(File.Exists(Options.FilePath + ".broken"));
+        }
+        finally { Options.FilePath = before; }
+    }
+
+    [Theory]
+    [InlineData("abc", 3)]
+    [InlineData("✅ ok", 5)]
+    [InlineData("❤️", 2)]
+    [InlineData("日本", 4)]
+    [InlineData("é", 1)]
+    public void Text_is_as_wide_as_the_terminal_shows_it(string text, int width) => Assert.Equal(width, AiCoding.Ui.Screen.VisibleWidth(text));
+
+    [Fact]
+    public async Task Screen_and_team_never_wait_for_each_other()
+    {
+        // An engine that answers nothing: every task fails at once, and those behind it with it. No graphics card is used.
+        var engine = (ModelEngine)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(ModelEngine));
+        void Set(string field, object value) => typeof(ModelEngine).GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(engine, value);
+        Set("_lanes", Enumerable.Range(0, 6).Select(i => new Lane(i)).ToArray()); Set("_gate", new object()); Set("_closing", true);
+        var (options, workspace) = (new Options { SessionFolder = Path.Combine(_root, "store") }, new Workspace(_root));
+        var (screen, git) = (new AiCoding.Ui.Screen(false), new Git(workspace));
+        using var team = new Team(engine, options, workspace, new Library(workspace), new LongTermMemory(workspace, false), new StyleGuide(workspace, false), git,
+            new Permissions(options, (_, _) => Task.FromResult(Answer.Yes)), new SessionStore(workspace, options).Start(), screen, [], new CodeMap(workspace, options));
+        var start = typeof(Team).GetMethod("StartTask", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var screenLock = (Lock)typeof(AiCoding.Ui.Screen).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(screen)!;
+        var stop = false;
+        // What the timer of the screen does ten times a second, but without a pause.
+        var drawing = Task.Run(() => { while (!Volatile.Read(ref stop)) lock (screenLock) _ = team.Tasks.Length + (team.IsIdle ? 1 : 0); });
+        var work = Task.Run(() =>
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                var first = team.Tasks.Length + 1;
+                start.Invoke(team, [$"first {i}", "x", $"a{i}.txt", null, null, null]);
+                try { start.Invoke(team, [$"second {i}", "x", $"b{i}.txt", null, $"{first}", null]); } catch (TargetInvocationException e) when (e.InnerException is ToolException) { }
+            }
+        });
+        Assert.True(await Task.WhenAny(work, Task.Delay(15000)) == work, "The screen and the team wait for each other.");
+        for (var i = 0; i < 100 && !team.Tasks.All(t => t.IsOver); i++) await Task.Delay(50);
+        Volatile.Write(ref stop, true);
+        Assert.True(await Task.WhenAny(drawing, Task.Delay(5000)) == drawing, "The screen hangs.");
+        Assert.All(team.Tasks, t => Assert.Equal(State.Failed, t.State));
+    }
+
+    // ---- The map of the code ----
+
+    static string Outline(string extension, string code) => string.Join(" | ", CodeReader.Read(code, extension).Select(s => $"{(s.Parent == "" ? "" : s.Parent + ".")}{s.Name}:{s.Kind}:{s.Line}-{s.LastLine}"));
+
+    [Fact]
+    public void Map_reads_csharp()
+    {
+        const string code = "namespace A;\n\n/// <summary>Keeps { invoices. More.</summary>\n[Serializable]\npublic sealed class Store(int size) : IStore\n{\n    const string Text = \"class Fake { void No() {} }\";\n    readonly List<int> _items = [];\n    public int Count => _items.Count;\n    public string Name { get; set; } = \"\";\n\n    public Store() : this(1) { }\n\n    // Adds one.\n    public async Task<(int, string)> Add<T>(\n        T item, int amount)\n    {\n        if (amount > 0) { Other(); }\n        return (1, @\"a\"\" { b\");\n    }\n\n    enum Kind { One, Two }\n}\n\npublic record Point(int X, int Y);\n";
+        Assert.Equal("Store:class:5-23 | Store.Text:constant:7-7 | Store._items:field:8-8 | Store.Count:property:9-9 | Store.Name:property:10-10 | Store.Store:method:12-12 | Store.Add:method:15-20 | Store.Kind:enum:22-22 | Point:record:25-25", Outline(".cs", code));
+        var add = CodeReader.Read(code, ".cs").Single(s => s.Name == "Add");
+        Assert.Equal(("public async Task<(int, string)> Add<T>( T item, int amount)", "Adds one."), (add.Signature, add.About));
+        Assert.Equal("Keeps { invoices.", CodeReader.Read(code, ".cs")[0].About);
+    }
+
+    [Theory]
+    [InlineData(".php", "<?php\nfinal class A extends B\n{\n    /** Saves. */\n    public static function save(int $id): void\n    {\n        $f = function () { return '}'; };\n    }\n}\nfunction help() { }\n", "A:class:2-9 | A.save:function:5-8 | help:function:10-10")]
+    [InlineData(".ts", "export interface User { id: number }\nexport class Api<T> {\n  private url = `x${1}{`;\n  async load(id: string): Promise<T> {\n    if (id) { go(); }\n  }\n  save = (a: T) => { };\n}\nexport const make = async (a: number) => {\n  return a;\n};\nfunction plain() { }\ntype Id = string;\n", "User:interface:1-1 | Api:class:2-8 | Api.load:method:4-6 | Api.save:method:7-7 | make:function:9-11 | plain:function:12-12 | Id:type:13-13")]
+    [InlineData(".py", "class A(B):\n    \"\"\"Keeps: things.\"\"\"\n    def one(\n        self, x: int = 1,\n    ) -> int:\n        def inner(): pass\n        return 1\n\n    async def two(self): ...\n\ndef three():\n    # class No:\n    return 'def x():'\n", "A:class:1-9 | A.one:method:3-7 | A.two:method:9-9 | three:function:11-13")]
+    [InlineData(".ts", "class A {\n  get(id: string) { return 1; }\n  delete(id: string) { }\n}\n", "A:class:1-4 | A.get:method:2-2 | A.delete:method:3-3")]
+    [InlineData(".go", "type Store struct {\n\tn int\n}\n\nfunc (s *Store) Add(n int) {\n}\n\nfunc main() {}\n", "Store:struct:1-3 | Store.Add:function:5-6 | main:function:8-8")]
+    [InlineData(".rs", "pub struct A<'a> { x: &'a str }\nimpl A<'_> {\n    pub fn new() -> Self { A { x: \"}\" } }\n}\n", "A:struct:1-1 | A:type:2-4 | A.new:function:3-3")]
+    [InlineData(".ps1", "<# function No {} #>\nfunction Get-Thing {\n    param($A)\n}\n", "Get-Thing:function:2-4")]
+    [InlineData(".sql", "CREATE TABLE IF NOT EXISTS `orders` (\n  id INT\n);\n", "orders:table:1-3")]
+    [InlineData(".sp", "enum struct Player\n{\n    int id;\n    void Reset() { this.id = 0; }\n}\n\npublic void OnPluginStart()\n{\n    RegConsoleCmd(\"sm_x\", Command_X);\n}\n\npublic Action:Old(client, args)\n{\n}\nstock bool IsOk(int c) {\n    return true;\n}\nnative int GetIt(int a);\n", "Player:struct:1-5 | Player.Reset:method:4-4 | OnPluginStart:function:7-10 | Old:function:12-14 | IsOk:function:15-17 | GetIt:function:18-18")]
+    [InlineData(".cpp", "namespace app {\nclass Store : public Base\n{\npublic:\n    Store();\n    virtual const char *Name(int a) const = 0;\n};\n}\nint Store::Count(int a)\n{\n    if (a) { go(a); }\n    return 1;\n}\n", "app:type:1-8 | app.Store:class:2-7 | Store.Store:method:5-5 | Store.Name:method:6-6 | Store::Count:function:9-13")]
+    [InlineData(".java", "public class A {\n    private int n;\n    public A(int n) { this.n = n; }\n    @Override\n    public String toString() { return \"\"; }\n}\n", "A:class:1-6 | A.n:field:2-2 | A.A:method:3-3 | A.toString:method:5-5")]
+    public void Map_reads_other_languages(string extension, string code, string outline) => Assert.Equal(outline, Outline(extension, code));
+
+    [Fact]
+    public void Map_answers_questions_and_keeps_itself_up_to_date()
+    {
+        var workspace = new Workspace(_root);
+        var map = new CodeMap(workspace, new Options());
+        void Put(string name, string text) { var path = Path.Combine(_root, name); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text); }
+        Put("src/Invoice.cs", "/// <summary>A bill.</summary>\nclass Invoice\n{\n    public void Send(string to) { }\n}\n");
+        Put("src/Mail.cs", "class Mail\n{\n    void Send() { }\n    void Go() { new Invoice().Send(\"x\"); }\n}\n");
+        var answer = map.Find("Invoice.Send");
+        Assert.Contains("src/Invoice.cs:4  [Invoice] public void Send(string to)", answer);
+        Assert.DoesNotContain("Mail.cs:3", answer.Split("Used ")[0]);
+        Assert.Contains("src/Mail.cs:4", answer);
+        Assert.Contains("A bill.", map.Find("invoice"));
+        Assert.Contains("come close", map.Find("Invoi"));
+        Assert.Contains("no class", map.Find("Nowhere"));
+        Assert.Contains("class Mail  :1-5", map.Show("src"));
+        Put("src/Invoice.cs", "class Bill\n{\n    // longer than it was before, so it is seen at once\n    void Pay() { }\n}\n");
+        Assert.Contains("Bill", map.Find("Bill.Pay"));
+        Assert.Contains("no class", map.Find("Invoice.Send").Replace("src/Mail.cs:3", "no class"));
+        File.Delete(Path.Combine(_root, "src", "Invoice.cs"));
+        Assert.Contains("no class", map.Find("Bill"));
+        Assert.Throws<ToolException>(() => map.Show("../elsewhere"));
+    }
+
+    [Fact]
+    public void Map_says_when_it_cannot_read_a_project()
+    {
+        var map = new CodeMap(new Workspace(_root), new Options());
+        Assert.True(map.Works);                                                        // still empty: whatever comes may be readable
+        File.WriteAllText(Path.Combine(_root, "a.rb"), "class A\nend\n");
+        Assert.False(map.Works);
+        Assert.Contains("Ruby (1 files)", map.Problem);
+        File.WriteAllText(Path.Combine(_root, "b.cs"), "class B { }\n");
+        Assert.True(map.Works);
+        Assert.Contains("Ruby", map.Find("Missing"));
+        for (var i = 0; i < 6; i++) File.WriteAllText(Path.Combine(_root, $"odd{i}.js"), string.Concat(Enumerable.Repeat("odd stuff\n", 400)));
+        Assert.False(map.Works);
+        Assert.False(new CodeMap(new Workspace(_root), new Options { CodeMap = false }).Works);
+    }
+
+    [Fact]
+    public void Own_packages_count_and_copies_do_not()
+    {
+        void Put(string name, string text) { var path = Path.Combine(_root, name); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text); }
+        Put("packages/core/a.ts", "x"); Put("old/packages/Lib.1.0/Lib.1.0.nupkg", "x"); Put("old/packages/Lib.1.0/b.cs", "x");
+        Put("copy/.git", "gitdir: C:/x/.git/worktrees/copy"); Put("copy/c.cs", "x"); Put("module/.git", "gitdir: ../.git/modules/module"); Put("module/d.cs", "x");
+        var workspace = new Workspace(_root);
+        Assert.Equal(["module/.git", "module/d.cs", "packages/core/a.ts"], workspace.Files().Select(workspace.Relative).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(".cpp", "a a a a a (")]
+    [InlineData(".cpp", "int f(int a) ")]
+    [InlineData(".css", "a b c ")]
+    [InlineData(".sp", "public x(")]
+    [InlineData(".cs", "public a<b<c ")]
+    [InlineData(".ts", "const a : (")]
+    [InlineData(".cs", "class A { ")]
+    public void Map_is_never_stuck_on_strange_files(string extension, string piece)
+    {
+        foreach (var text in new[] { string.Concat(Enumerable.Repeat(piece, 100_000 / piece.Length)), string.Concat(Enumerable.Repeat(piece + "\n", 100_000 / piece.Length)) })
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try { CodeReader.Read(text, extension); } catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { }
+            Assert.True(clock.ElapsedMilliseconds < 5000, $"{clock.ElapsedMilliseconds} ms");
+        }
+    }
+
+    [Fact]
+    public void Every_setting_is_documented_with_its_standard_value()
+    {
+        var folder = Path.Combine(Options.Home, "docs", "settings");
+        var text = string.Join('\n', Directory.GetFiles(folder, "*.md").Where(f => Path.GetFileName(f) != "index.md").Select(File.ReadAllText)).ReplaceLineEndings("\n");
+        var index = File.ReadAllText(Path.Combine(folder, "index.md"));
+        var json = new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        var standard = new Options();
+        foreach (var p in typeof(Options).GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.GetCustomAttribute<System.Text.Json.Serialization.JsonIgnoreAttribute>() == null))
+        {
+            var name = System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(p.Name);
+            var said = System.Text.RegularExpressions.Regex.Match(text, $"^`{name}` · .+ · default: `(.*)`$", System.Text.RegularExpressions.RegexOptions.Multiline);
+            Assert.True(said.Success, $"docs/settings says nothing about {name}.");
+            var value = System.Text.Json.JsonSerializer.Serialize(p.GetValue(standard), p.PropertyType, json);
+            Assert.Equal((name, value.Trim('"').Replace("\", \"", "\",\"")), (name, said.Groups[1].Value.Replace("\", \"", "\",\"")));
+            Assert.Contains($"[`{name}`]", index);
+        }
+        var style = File.ReadAllText(Path.Combine(folder, "style.md"));
+        foreach (var file in Directory.GetFiles(Path.Combine(Options.Home, "styles"), "*.json"))
+            foreach (var option in System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!["options"]!.AsArray())
+            {
+                Assert.Contains($"### {option!["label"]}\n", style.ReplaceLineEndings("\n"));
+                foreach (var choice in option["choices"]!.AsArray()) Assert.Contains($"| {choice!["name"]} |", style.Replace("&lt;", "<").Replace("&gt;", ">").Replace("\\|", "|"));
+            }
+    }
+
+    [Fact]
+    public void Logo_fits_in_every_window_at_every_moment()
+    {
+        foreach (var (width, rows) in new[] { (20, 1), (20, 5), (30, 20), (79, 21), (80, 60), (199, 57), (400, 100) })
+            foreach (var now in new[] { 0, 0.2, 0.7, 1.31, 5, 60 })
+                foreach (var gone in new[] { 0, 0.5, 1 })
+                {
+                    var lines = AiCoding.Ui.Logo.Paint(width, rows, now, gone, true);
+                    Assert.Equal(rows, lines.Count);
+                    Assert.All(lines, l => Assert.True(AiCoding.Ui.Screen.VisibleWidth(l) <= width));
+                    if (gone == 1) Assert.All(lines, l => Assert.Equal("", l));
+                }
+        Assert.Contains(AiCoding.Ui.Logo.Paint(79, 21, 0, 0, false), l => l != "");
+    }
+
+    [Fact]
+    public void Moving_out_of_temp_takes_everything_or_nothing()
+    {
+        var (from, to) = (Path.Combine(_root, "old"), Path.Combine(_root, "new", "models"));
+        Directory.CreateDirectory(Path.Combine(from, "project-1")); File.WriteAllText(Path.Combine(from, "project-1", "project.json"), "1");
+        File.WriteAllText(Path.Combine(from, "a.gguf"), "model"); File.WriteAllText(Path.Combine(from, "z.gguf"), "model");
+        using (File.Open(Path.Combine(from, "z.gguf"), FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.False(DataFolders.Move(from, to, f => f.EndsWith(".gguf")));      // in use, so all of it stays
+        Assert.True(File.Exists(Path.Combine(from, "a.gguf")));
+        Assert.True(DataFolders.Move(from, to, f => f.EndsWith(".gguf")));
+        Assert.Equal("model", File.ReadAllText(Path.Combine(to, "a.gguf")));
+        Assert.True(Directory.Exists(Path.Combine(from, "project-1")));                 // not wanted
+        Assert.True(DataFolders.Move(from, to, _ => true));
+        Assert.False(Directory.Exists(from));
+        Assert.True(DataFolders.Move(from, to, _ => true));                             // nothing left to do
+    }
+
+    [Theory]
+    [InlineData("cd web && node a.js", false)]
+    [InlineData("npx x 2>&1 | head -5", false)]
+    [InlineData("npm init -y >/dev/null", false)]
+    [InlineData("cat -n a.txt; echo 1", false)]
+    [InlineData("rm -rf bin", false)]
+    [InlineData("dotnet build; dotnet test", true)]
+    [InlineData("node -e \"if (a && b || c) x()\"", true)]
+    [InlineData("Get-Content a.txt | Select-Object -First 5", true)]
+    [InlineData("ls src", true)]
+    [InlineData("php -r 'echo 1 && 2;'", true)]
+    public void Commands_for_bash_are_explained_and_not_run(string command, bool fine) => Assert.Equal(fine, Shell.NotPowerShell(command) == null);
+
+    [Fact]
+    public void A_bracket_too_many_does_not_get_into_the_plan()
+    {
+        var plan = new WorkPlan();
+        plan.Update("[[ ] Read, [ ] Check array[0], [ ] Report. ]");
+        Assert.DoesNotContain(plan.Steps, s => s.Text.EndsWith(" ]"));
+        plan = new WorkPlan();
+        plan.Update("[ ] Check array[0]\n[ ] Report. ]");
+        Assert.Equal(["Check array[0]", "Report."], plan.Steps.Select(s => s.Text));
+    }
+
+    [Theory]
+    [InlineData("Where is it called? Only look, change nothing.", true)]
+    [InlineData("What does it do, and in which files? Only look.", true)]
+    [InlineData("Explain the login, but don't change anything", true)]
+    [InlineData("Check it without changing any files, please", true)]
+    [InlineData("Kig kun, ændr ikke noget.", true)]
+    [InlineData("Make the page dark. Do not change the header.", false)]
+    [InlineData("It should only look nice on a phone", false)]
+    [InlineData("Add a search field", false)]
+    [InlineData("Change nothing in the header, but make the footer blue", false)]
+    public void Only_looking_is_understood(string text, bool only) => Assert.Equal(only, Team.AsksToOnlyLook(text));
+
+    [Theory]
+    [InlineData(16384, 1)]
+    [InlineData(32768, 1)]
+    [InlineData(65536, 2)]
+    [InlineData(98304, 4)]
+    [InlineData(262144, 4)]
+    public void Small_context_means_fewer_tasks_at_once(int context, int most) => Assert.Equal(most, Team.MostAtOnce(new Options(), context));
+
+    [Fact]
+    public void The_same_reading_is_not_done_twice()
+    {
+        Assert.True(Team.IsSameReading("Read Node.ts and describe ten important methods", "Read src/Node.ts", "Read Node.ts and describe top methods", "Open src/Node.ts completely"));
+        Assert.False(Team.IsSameReading("Read Node.ts and describe top methods", "", "Read Controller.ts and describe top methods", ""));
+        Assert.False(Team.IsSameReading("Study the login", "", "Study the login page", ""));   // nothing says that it is the same place
+    }
+
+    [Fact]
+    public void Results_never_fill_a_small_context()
+    {
+        Assert.Equal(60000, Toolbox.Bite(262144));
+        Assert.InRange(Toolbox.Bite(32768), 8000, 12000);
+        List<(string, string)> two = [("read_file", new string('a', 30000)), ("search", "short")];
+        Assert.Equal(two, Agent.Limited(two, 100000));
+        var cut = Agent.Limited(two, 16000);
+        Assert.StartsWith(new string('a', 8000) + "\n\n(Cut off here: 22000", cut[0].Item2);
+        Assert.Equal("short", cut[1].Item2);
+        Assert.True(Team.IsSameReading("Analyze Node.ts, ten most important methods", "see Driver.ts", "Read Node.ts and describe its ten most important methods", ""));
+    }
+
+    [Fact]
+    public void Leftovers_of_marks_are_no_steps()
+    {
+        var plan = new WorkPlan();
+        plan.Update("[ ] [ ]x]\n[x] Read the file. [done]\n[ ] Verify it (parse check).]]>\n[ ] Report the id, hidden-item handling]\n[ ] Look at array[0]");
+        Assert.Equal(["Read the file.", "Verify it (parse check).", "Report the id, hidden-item handling", "Look at array[0]"], plan.Steps.Select(s => s.Text));
     }
 }

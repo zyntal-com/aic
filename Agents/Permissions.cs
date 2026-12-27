@@ -15,9 +15,10 @@ enum Mode
 enum Answer { Yes, No, Always }
 
 /// <summary>Decides what is allowed, and asks the user when that is needed.</summary>
-sealed partial class Permissions(Options options, Func<string, CancellationToken, Task<Answer>> ask, bool canAsk = true)
+/// <param name="gitIsPlain">Whether the repository was not set up to start other programs.</param>
+sealed partial class Permissions(Options options, Func<string, CancellationToken, Task<Answer>> ask, bool canAsk = true, Func<bool>? gitIsPlain = null)
 {
-    readonly HashSet<string> _always = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> _always = new(StringComparer.Ordinal);
 
     public Mode Mode { get; set; } = Mode.Build;
 
@@ -26,49 +27,51 @@ sealed partial class Permissions(Options options, Func<string, CancellationToken
     /// <param name="subject">The command, address or file, as the user should judge it.</param>
     public async Task Demand(string who, string kind, string subject, CancellationToken cancel)
     {
-        if (kind == "command" && options.DeniedCommands.FirstOrDefault(d => Squeeze(subject).Contains(Squeeze(d), StringComparison.OrdinalIgnoreCase)) is { } denied)
+        if (kind == "command" && options.DeniedCommands.FirstOrDefault(d => d.Trim() != "" && Squeeze(subject).Contains(Squeeze(d), StringComparison.OrdinalIgnoreCase)) is { } denied)
             throw new ToolException($"The user never allows commands with \"{denied}\". Leave this to the user.");
         var rule = options.Permissions.GetValueOrDefault(kind, "ask").ToLowerInvariant();
         if (rule == "deny") throw new ToolException($"The user does not allow this ({kind}). Find another way or explain what is needed.");
-        // In plan mode only the harmless commands remain.
-        if (kind == "command" && IsSafe(subject)) return;
-        if (Mode == Mode.Plan) throw new ToolException("Plan mode: only looking is allowed, nothing may be changed or run.");
-        var key = KeyOf(kind, subject);
-        if (rule == "allow" || Mode == Mode.Auto) return;
-        lock (_always) if (key != null && _always.Contains(key)) return;
+        var mode = Mode;
+        if (kind == "command" && SafeCommands.Allows(subject, onlyLooking: mode == Mode.Plan, gitIsPlain ?? (() => true))) return;
+        if (mode == Mode.Plan) throw new ToolException("Plan mode: only looking is allowed, nothing may be changed or run.");
+        if (rule == "allow" || mode == Mode.Auto || kind == "command" && IsAllowedByUser(subject)) return;
+        var (key, covers) = Coverage(kind, subject);
+        lock (_always) if (_always.Contains(key)) return;
 
         if (!canAsk) throw new ToolException("Nobody is here to approve this. Other commands will not be approved either: only building, testing and checking files is possible. Do not try variants. Use what is possible, and say in your report what was not tried.");
         var question = kind switch { "command" => $"{who} wants to run: {subject}", "web" => $"{who} wants to read: {subject}", "mcp" => $"{who} wants to use: {subject}", _ => $"{who} wants to change: {subject}" };
-        switch (await ask(question, cancel))
+        switch (await ask($"{question}\n(always = {covers})", cancel))
         {
             case Answer.No: throw new ToolException("The user said no to this. Do not try it again; find another way or explain why it is needed.");
-            case Answer.Always when key != null: lock (_always) _always.Add(key); break;
+            case Answer.Always: lock (_always) _always.Add(key); break;
         }
     }
 
-    /// <summary>What "always" covers: the program with its subcommand, the website, or the tool. Chained commands are never covered.</summary>
-    static string? KeyOf(string kind, string subject) => kind switch
+    /// <summary>
+    /// What "always" covers. Programs with real subcommands are covered per subcommand. For everything else it is this one
+    /// command: whoever approves "Remove-Item build" did not approve "Remove-Item C:\Users".
+    /// </summary>
+    static (string Key, string Covers) Coverage(string kind, string subject)
     {
-        "command" => Chained().IsMatch(subject) ? null : "command " + string.Join(' ', subject.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2)),
-        "web" => Uri.TryCreate(subject, UriKind.Absolute, out var uri) ? "web " + uri.Host : null,
-        "mcp" => "mcp " + subject.Split(' ')[0],
-        _ => kind,
-    };
+        switch (kind)
+        {
+            case "command":
+                var words = subject.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                return !Chained().IsMatch(subject) && words.Length >= 2 && words[0].ToLowerInvariant() is "dotnet" or "npm" or "git" or "composer" or "cargo" or "go" && Subcommand().IsMatch(words[1])
+                    ? ($"command {words[0]} {words[1]}".ToLowerInvariant(), $"every \"{words[0]} {words[1]} ...\"") : ("command " + subject, "exactly this command");
+            case "web": return Uri.TryCreate(subject, UriKind.Absolute, out var uri) ? ("web " + uri.Host.ToLowerInvariant(), $"every page of {uri.Host}") : ("web " + subject, "exactly this address");
+            case "mcp": return ("mcp " + subject.Split(' ')[0], $"every use of {subject.Split(' ')[0]}");
+            default: return (kind, "every change in this project");
+        }
+    }
 
-    bool IsSafe(string command) => IsSafeAlone(Filters().Replace(command, ""));
-
-    bool IsSafeAlone(string command) => !Chained().IsMatch(command)
-        && (Harmless().IsMatch(command) || options.AllowedCommands.Any(a => a.Trim() != "" && (Squeeze(command) + " ").StartsWith(Squeeze(a) + " ", StringComparison.OrdinalIgnoreCase)));
+    bool IsAllowedByUser(string command) => !Chained().IsMatch(command)
+        && options.AllowedCommands.Any(a => a.Trim() != "" && (Squeeze(command) + " ").StartsWith(Squeeze(a) + " ", StringComparison.OrdinalIgnoreCase));
 
     static string Squeeze(string text) => Regex.Replace(text.Trim(), @"\s+", " ");
 
-    // Choosing lines from the output changes nothing.
-    [GeneratedRegex(@"\s*(2>&1)?\s*(\|\s*(findstr|select-string|select-object|sort-object|measure-object|out-string)\b[^;&|<>`$(){}@\r\n]*)*$", RegexOptions.IgnoreCase)]
-    private static partial Regex Filters();
-
     [GeneratedRegex(@"[;&|<>`$(){}@\r\n]")]
     private static partial Regex Chained();
-
-    [GeneratedRegex(@"^\s*(dotnet (build|test|--version|--info|--list-sdks)|git (status|diff|log|show|branch --show-current)(?!.*--(output|ext-diff|textconv))|php -[lv]|node (--check|-v|--version)|npm (test|run (build|lint|test|typecheck)|--version)|npx tsc --noEmit|python -m (py_compile|pytest)|python --version|composer (validate|--version))(\s|$)", RegexOptions.IgnoreCase)]
-    private static partial Regex Harmless();
+    [GeneratedRegex(@"^[a-zA-Z][\w-]*$")]
+    private static partial Regex Subcommand();
 }

@@ -13,7 +13,7 @@ record MenuItem(string Label, string Value = "", string Description = "");
 /// <summary>One agent to look into.</summary>
 /// <param name="Head">What stands above the conversation, such as the plan.</param>
 /// <param name="Send">What to do with what the user types here.</param>
-record Page(string Key, string Title, string Color, Func<IEnumerable<(string Text, string Color)>> Head, Func<string> Conversation, Action<string> Send);
+record Page(string Key, string Title, string Color, Func<IEnumerable<(string Text, string Color)>> Head, Func<(long Version, Func<string> Finished, string Live)> Conversation, Action<string> Send);
 
 /// <summary>
 /// The console: text scrolls by above, and at the bottom stay the running tasks, the input line and the status.
@@ -26,7 +26,13 @@ sealed partial class Screen
     readonly List<string> _history = [];
     string _draft = "";
     /// <param name="Choices">Empty for a question about permission.</param>
-    sealed record Pending(string Question, IReadOnlyList<(string Label, string Description)> Choices, TaskCompletionSource<string> Answer) { public int Selected { get; set; } }
+    sealed record Pending(string Question, IReadOnlyList<(string Label, string Description)> Choices, TaskCompletionSource<string> Answer)
+    {
+        public int Selected { get; set; }
+        /// <summary>The first line of a long question that is shown, and whether its end was.</summary>
+        public int Top { get; set; }
+        public bool Seen { get; set; }
+    }
 
     readonly Queue<Pending> _questions = [];
     long _questionSince;
@@ -76,7 +82,7 @@ sealed partial class Screen
         if (!Interactive) return;
         Console.InputEncoding = Encoding.Unicode;
         Console.TreatControlCAsInput = true;
-        _timer = new Timer(_ => { lock (_lock) if (_page != null || Tasks().Any() && _panel == null || Environment.TickCount64 - _lastDraw > 500) Draw(); }, null, 100, 100);
+        _timer = new Timer(_ => { try { lock (_lock) if (_page != null || Tasks().Any() && _panel == null || Environment.TickCount64 - _lastDraw > 500) Draw(); } catch (Exception e) when (e is not OutOfMemoryException) { /* this picture is skipped, the next one comes in a moment */ } }, null, 100, 100);
     }
 
     public void Close()
@@ -85,7 +91,7 @@ sealed partial class Screen
         {
             _timer?.Dispose();
             _timer = null;
-            (_page, _panel) = (null, null);
+            (_page, _panel, _splash) = (null, null, null);
             ChooseScreen();
             if (Interactive) { Emit(Erase() + _above); _above.Clear(); }
         }
@@ -277,23 +283,31 @@ sealed partial class Screen
 
     static string Tint(string text, string color) => color == Color.Busy ? Theme.Shimmer(text) : color + text + Color.Off;
 
+    /// <summary>Shows how everything stands. A picture that fails is skipped: it may never stop the work that asked for it.</summary>
     void Draw()
+    {
+        try { Paint(); }
+        catch (Exception e) when (e is not OutOfMemoryException) { _full = []; }
+    }
+
+    void Paint()
     {
         if (!Interactive || _timer == null) return;
         _lastDraw = Environment.TickCount64;
         int height;
         try { height = Console.WindowHeight; } catch (IOException) { return; }
         var width = WindowWidth;
+        if (_splash is { } splash) { DrawSplash(splash, width, height); return; }
         if (_panel is { } panel) { DrawPanel(panel, width, height); return; }
         var inner = width - 4;
         var lines = new List<string>();
 
         // What is going on: the first line is the title of the frame.
-        if (_page == null && Tasks().Take(Math.Max(3, height / 2 - 3)).ToList() is [var title, .. var work])
+        if (_page == null && Tasks().Take(_questions.Count > 0 ? 1 : Math.Max(3, height / 2 - 3)).ToList() is [var title, .. var work])
             lines.AddRange(work.Count == 0 ? [$"  {Tint(Fit(title.Text, inner), title.Color)}"] : Frame.Box(Tint(Fit(title.Text, inner - 4), title.Color), work.Select(t => Tint(Fit(t.Text, inner), t.Color)), width, Color.Dim));
 
         if (_menu is { } menu) lines.AddRange(MenuBox(menu.Title, menu.Items, menu.Selected, menu.Filter, width, Math.Clamp(height - 12, 4, 18)));
-        else if (_questions.TryPeek(out var question) && _prompt == null) lines.AddRange(QuestionBox(question, width));
+        else if (_questions.TryPeek(out var question) && _prompt == null) lines.AddRange(QuestionBox(question, width, Math.Clamp(height - 15, 3, 14)));
 
         // The input, with the mode above it and the status below it.
         var (mode, edge) = Mode();
@@ -301,9 +315,8 @@ sealed partial class Screen
         var lead = _prompt ?? "› ";
         var typed = _input.ToString().Replace("\n", "⏎");
         var room = Math.Max(5, inner - Width(lead) - 1);
-        var start = 0;
-        while (Width(typed[start.._cursor]) > room) start++;
-        lines.Add(Frame.Row($"{Color.Accent}{lead}{Color.Off}{(typed == "" && _prompt == null && _page == null ? Color.Dim + Fit("Type what you want, / for commands or @ for files", room) : Fit(typed[start..], room))}", width, edge));
+        var start = StartOf(typed, _cursor, room);
+        lines.Add(Frame.Row($"{Color.Accent}{lead}{Color.Off}{(typed == "" && _prompt == null && _page == null ? Color.Dim + Fit("Type what you want, / for commands or @ for files", room) : Fit(typed[start..Math.Min(typed.Length, start + room * 2)], room))}", width, edge));
         var inputLine = lines.Count - 1;
         var column = 2 + Width(lead) + Width(typed[start.._cursor]);
         if (_menu == null && _suggestions.Count > 0)
@@ -389,22 +402,26 @@ sealed partial class Screen
         yield return Frame.Bottom(width, Color.Accent, Color.Dim + "↑↓ choose   Enter take it   Esc back");
     }
 
-    IEnumerable<string> QuestionBox(Pending question, int width)
+    /// <param name="most">How many lines of the question fit. A longer one can be scrolled, and permission only be given when its end was seen.</param>
+    IEnumerable<string> QuestionBox(Pending question, int width, int most)
     {
         var inner = width - 4;
         var choices = question.Choices;
         var color = choices.Count > 0 ? Color.Accent : Color.Warning;
-        yield return Frame.Top(color + (choices.Count > 0 ? "a question for you" : "may this?"), width, color);
-        foreach (var line in Wrap(Clean(question.Question), inner).Take(12)) yield return Frame.Row(line, width, color);
+        var text = Wrap(Clean(question.Question), inner).ToList();
+        question.Top = Math.Clamp(question.Top, 0, Math.Max(0, text.Count - most));
+        question.Seen |= question.Top + most >= text.Count;
+        yield return Frame.Top(color + (choices.Count > 0 ? "a question for you" : "may this?"), width, color, text.Count <= most ? "" : $"{Color.Error}lines {question.Top + 1}-{Math.Min(text.Count, question.Top + most)} of {text.Count} · PgDn PgUp");
+        foreach (var line in text.Skip(question.Top).Take(most)) yield return Frame.Row(line, width, color);
         if (choices.Count > 0) yield return Frame.Middle(width, color);
         for (var i = 0; i < choices.Count; i++)
             yield return Frame.Row(Tint(Pad($"{(i == question.Selected ? "›" : " ")} {i + 1}. {Clean(choices[i].Label)}{(choices[i].Description == "" ? "" : $"  {Clean(choices[i].Description)}")}", inner), i == question.Selected ? Color.Selected : ""), width, color);
-        yield return Frame.Bottom(width, color, color + (choices.Count > 0 ? "↑↓ and Enter, or a number. Or type your own answer." : _input.Length > 0 ? "Send or clear your text first, then: y yes   n no   a always" : "[y] yes   [n] no   [a] always for this kind"));
+        yield return Frame.Bottom(width, color, color + (choices.Count > 0 ? "↑↓ and Enter, or a number. Or type your own answer." : _input.Length > 0 ? "Send or clear your text first, then: y yes   n no   a always" : question.Seen ? "[y] yes   [n] no   [a] always" : "PgDn shows the rest. After that you can say yes.   [n] no"));
     }
 
     string? _page;
     int _scroll;
-    (string Text, int Width, List<Transcript.Line> Lines) _shown = ("", 0, []);
+    (string Page, long Version, int Width, List<Transcript.Line> Lines) _shown = ("", 0, 0, []);
 
     /// <summary>Opens the live view of an agent, or closes it.</summary>
     void ShowPage(string? key)
@@ -441,12 +458,16 @@ sealed partial class Screen
         lines.AddRange(page.Head().Take(height / 3).Select(h => Frame.Row(Tint(Fit(h.Text, inner), h.Color), width, edge)));
         lines.Add(Frame.Middle(width, edge));
 
-        var conversation = page.Conversation();
-        if (conversation != _shown.Text || inner != _shown.Width)
-            _shown = (conversation, inner, [.. Transcript.Read(Clean(conversation)).SelectMany(l => WrapIndented(l.Text, inner).Select(w => l with { Text = w }))]);
+        // What is finished stays as it is, so only what is being written now is read again for every picture.
+        var (version, finished, live) = page.Conversation();
+        List<Transcript.Line> Lay(string text) => [.. Transcript.Read(Clean(text)).SelectMany(l => WrapIndented(l.Text, inner).Select(w => l with { Text = w }))];
+        if (_shown.Page != page.Key || _shown.Version != version || _shown.Width != inner) _shown = (page.Key, version, inner, Lay(finished()));
+        var writing = live == "" ? [] : Lay(live);
+        var count = _shown.Lines.Count + writing.Count;
         var room = Math.Max(1, height - lines.Count - bottom.Count - 1);
-        _scroll = Math.Clamp(_scroll, 0, Math.Max(0, _shown.Lines.Count - room));
-        var body = _shown.Lines.Skip(Math.Max(0, _shown.Lines.Count - room - _scroll)).Take(room).Select(Transcript.Paint).ToList();
+        _scroll = Math.Clamp(_scroll, 0, Math.Max(0, count - room));
+        var from = Math.Max(0, count - room - _scroll);
+        var body = _shown.Lines.Skip(from).Concat(writing.Skip(Math.Max(0, from - _shown.Lines.Count))).Take(room).Select(Transcript.Paint).ToList();
         lines.AddRange(body.Concat(Enumerable.Repeat("", room - body.Count)).Select(l => Frame.Row(l, width, edge)));
         lines.Add(Frame.Bottom(width, edge, _scroll > 0 ? $"{Color.Warning}↓ {_scroll} more lines" : ""));
         var top = lines.Count;
@@ -455,13 +476,41 @@ sealed partial class Screen
     }
 
     static int Width(Rune rune) => Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark or UnicodeCategory.Format ? 0
-        : rune.Value is >= 0x1100 and (<= 0x115F or >= 0x2E80 and <= 0xA4CF or >= 0xAC00 and <= 0xD7A3 or >= 0xF900 and <= 0xFAFF or >= 0xFE30 and <= 0xFE6F or >= 0xFF00 and <= 0xFF60 or >= 0x1F300 and <= 0x1FAFF or >= 0x20000) ? 2 : 1;
+        : rune.Value is >= 0x1100 and (<= 0x115F or >= 0x2E80 and <= 0xA4CF or >= 0xAC00 and <= 0xD7A3 or >= 0xF900 and <= 0xFAFF or >= 0xFE30 and <= 0xFE6F or >= 0xFF00 and <= 0xFF60 or >= 0x1F300 and <= 0x1FAFF or >= 0x20000) || Pictures.Contains(rune.Value) ? 2 : 1;
 
-    static int Width(string text) => text.EnumerateRunes().Sum(Width);
+    // Older signs that a terminal shows as a picture of two columns.
+    static readonly HashSet<int> Pictures = [0x231A, 0x231B, 0x23E9, 0x23EA, 0x23EB, 0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615, 0x267F, 0x2693, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26D4, 0x26EA, 0x26F2, 0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C, 0x274E, 0x2753, 0x2754, 0x2755, 0x2757, 0x2795, 0x2796, 0x2797, 0x27B0, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55, .. Enumerable.Range(0x2648, 12)];
+
+    static int Width(string text)
+    {
+        // Nearly all text is plain, and this is asked for very often.
+        if (!text.AsSpan().ContainsAnyExceptInRange(' ', '~')) return text.Length;
+        var (sum, last) = (0, 0);
+        foreach (var rune in text.EnumerateRunes())
+            // This sign turns the one before it into a picture, which is wider.
+            if (rune.Value == 0xFE0F) { sum += 2 - last; last = 2; } else sum += last = Width(rune);
+        return sum;
+    }
+
+    /// <summary>From where a line has to be shown, so that the cursor is still in view.</summary>
+    static int StartOf(string text, int cursor, int room)
+    {
+        var start = cursor;
+        for (var used = 0; start > 0; start--)
+        {
+            var isPair = start > 1 && char.IsLowSurrogate(text[start - 1]);
+            if ((used += Width(isPair ? text[(start - 2)..start] : text[(start - 1)..start])) > room) break;
+            if (isPair) start--;
+        }
+        return start;
+    }
+
     static string Pad(string text, int width) => Fit(text, width) is var fit ? fit + new string(' ', Math.Max(0, width - Width(fit))) : "";
 
     static string Fit(string text, int width)
     {
+        // Names of files, tasks and commands may come from somebody else, and must not steer the terminal.
+        if (text.AsSpan().ContainsAnyInRange('\0', '\x1f') || text.AsSpan().ContainsAnyInRange('\x7f', '\x9f')) text = Clean(text).Replace('\n', ' ');
         if (Width(text) <= width) return text;
         var result = new StringBuilder();
         var used = 0;
@@ -520,11 +569,16 @@ sealed partial class Screen
     bool AnswerWith(ConsoleKeyInfo key)
     {
         // A key that was already on its way when the question appeared does not count.
-        if (!_questions.TryPeek(out var question) || _prompt != null || Environment.TickCount64 - _questionSince < 500) return false;
+        if (!_questions.TryPeek(out var question) || _prompt != null) return false;
+        // Not an answer yet, as it may have been meant for something else. But it is no text for the input either.
+        if (Environment.TickCount64 - _questionSince < 500) return question.Choices.Count == 0 && _input.Length == 0 && !Console.KeyAvailable && (char.ToLowerInvariant(key.KeyChar) is 'y' or 'n' or 'a');
         string? answer = null;
+        if (key.Key is ConsoleKey.PageDown or ConsoleKey.PageUp) { question.Top += key.Key == ConsoleKey.PageDown ? 3 : -3; return true; }
         if (question.Choices.Count == 0)
         {
             if (_input.Length > 0 || Console.KeyAvailable) return false;
+            // Nobody approves what they could not see.
+            if (!question.Seen && char.ToLowerInvariant(key.KeyChar) is ('y' or 'a')) { question.Top += 3; return true; }
             answer = char.ToLowerInvariant(key.KeyChar) switch { 'y' => nameof(Answer.Yes), 'n' => nameof(Answer.No), 'a' => nameof(Answer.Always), _ => null };
         }
         else if (_input.Length > 0)
@@ -584,6 +638,8 @@ sealed partial class Screen
                 }
                 switch (key.Key)
                 {
+                    // With more behind it, this is text that was pasted.
+                    case ConsoleKey.Tab when Console.KeyAvailable: Insert("    "); break;
                     case ConsoleKey.Tab when key.Modifiers == ConsoleModifiers.Shift: OnSwitchMode?.Invoke(); break;
                     case ConsoleKey.Tab when _suggestions.Count == 0: NextPage(); break;
                     case ConsoleKey.Tab: Accept(); break;

@@ -25,6 +25,9 @@ sealed class Lane(int id)
     internal int Read;
     internal Work? Work;
 
+    /// <summary>When it was told to make room by writing a summary. The others wait for it.</summary>
+    internal long MakesRoomSince;
+
     public int Length => Tokens.Count;
 
     /// <summary>Tokens per second over the last reply.</summary>
@@ -56,7 +59,6 @@ sealed class Work
 sealed class ModelEngine : IDisposable
 {
     const int BatchSize = 2048;
-    const int PoliteBatch = 512;    // reading in smaller bites while others are writing keeps everybody moving
     const int Reserve = 8192;       // kept free, so a full lane can still write its summary
 
     // Kept in fields so the garbage collector cannot free callbacks that native code still uses.
@@ -70,6 +72,8 @@ sealed class ModelEngine : IDisposable
     readonly Queue<Action> _chores = [];
     readonly object _gate = new();
     readonly Thread _thread;
+    readonly int _readStep;
+    bool _failedBefore;
     bool _closing;
 
     public ModelFile File { get; }
@@ -100,12 +104,19 @@ sealed class ModelEngine : IDisposable
             TypeK = cacheType, TypeV = cacheType,
             SwaFull = false,        // Gemma: nothing is ever rewound here, so the full history of its short-sighted layers is a waste
         };
+        if (options.InNormalMemory > 0 && Gguf.Read(file.Path) is { Layers: > 0 } about && (int)Math.Round(about.Layers * options.InNormalMemory / 100.0) is > 0 and var there)
+        {
+            // The last ones. With experts, only those: they are large, and few of them are used at a time.
+            if (about.HasExperts) settings.TensorBufferOverrides.Add(new($@"blk\.({string.Join('|', Enumerable.Range(about.Layers - there, there))})\.ffn_(up|down|gate|gate_up)_(ch)?exps", "CPU"));
+            else settings.GpuLayerCount = Math.Max(0, about.Layers - there);
+        }
         _model = LLamaWeights.LoadFromFile(settings);
         TrainedContext = _model.ContextSize;
         settings.ContextSize = (uint)Math.Min(options.ContextSize, TrainedContext);
         try { _context = _model.CreateContext(settings); }
         catch { _model.Dispose(); throw; }
         ContextSize = (int)_context.ContextSize;
+        _readStep = (int)settings.UBatchSize;
         _lanes = [.. Enumerable.Range(0, lanes).Select(i => new Lane(i))];
         Format = ChatFormat.For(_model);
         Advised = AdvisedSampling(options);
@@ -197,7 +208,7 @@ sealed class ModelEngine : IDisposable
                 if (lane.Work is { } work) Finish(lane, work, StopReason.Stopped);
                 _context.NativeHandle.MemorySequenceRemove((LLamaSeqId)lane.Id, -1, -1);
                 lane.Tokens.Clear();
-                lane.Read = 0;
+                (lane.Read, lane.MakesRoomSince) = (0, 0);
                 done.SetResult();
             });
             Monitor.PulseAll(_gate);
@@ -205,8 +216,17 @@ sealed class ModelEngine : IDisposable
         return done.Task;
     }
 
+    /// <summary>Takes back the end of a lane that was not read yet, from this length on.</summary>
+    public void Truncate(Lane lane, int length)
+    {
+        if (lane.Work != null) throw new InvalidOperationException($"Lane {lane.Id} is busy.");
+        var keep = Math.Max(length, lane.Read);   // what the graphics card has read cannot be taken back
+        if (keep < lane.Tokens.Count) lane.Tokens.RemoveRange(keep, lane.Tokens.Count - keep);
+    }
+
     /// <summary>True when the shared context is running out and this lane is the one that should make room.</summary>
-    public bool ShouldShrink(Lane lane) => Used > (ContextSize - Reserve) * 0.92 && lane.Length > 8000 && lane.Length >= _lanes.Max(l => l.Length) * 0.7;
+    /// <param name="coming">About how many tokens will be added to it next.</param>
+    public bool ShouldShrink(Lane lane, int coming = 0) => Used + coming > (ContextSize - Reserve) * 0.92 && lane.Length > 8000 && lane.Length >= _lanes.Max(l => l.Length) * 0.7;
 
     /// <summary>Writes the next reply in a lane.</summary>
     /// <param name="onText">Receives every new piece. Returns false to stop.</param>
@@ -231,6 +251,7 @@ sealed class ModelEngine : IDisposable
             if (lane.Unread == 0) throw new InvalidOperationException($"Lane {lane.Id} has nothing new to answer.");
             if (lane.Work != null) throw new InvalidOperationException($"Lane {lane.Id} is already busy.");
             lane.Work = work;
+            if (!mayUseReserve) lane.MakesRoomSince = 0;
             Monitor.PulseAll(_gate);
         }
         return work.Done.Task;
@@ -249,12 +270,15 @@ sealed class ModelEngine : IDisposable
                 if (_closing) break;
                 active = [.. _lanes.Where(l => l.Work != null)];
             }
-            try { Step(batch, active); }
+            try { Step(batch, active); _failedBefore = false; }
             catch (Exception e)
             {
                 // The state on the graphics card is unknown now. Start clean; every lane still has its tokens and will be read again.
                 try { _context.NativeHandle.MemoryClear(); } catch { /* the original error is the one that matters */ }
                 foreach (var lane in _lanes) lane.Read = 0;
+                // Everybody still has everything, so the first time it is simply tried again.
+                if (!_failedBefore) { _failedBefore = true; continue; }
+                _failedBefore = false;
                 foreach (var lane in active)
                     if (lane.Work is { } work) { lane.Work = null; work.Sampler.Dispose(); work.Done.TrySetException(new InvalidOperationException($"The language model failed: {e.Message}. See logs\\engine.log.", e)); }
             }
@@ -269,13 +293,20 @@ sealed class ModelEngine : IDisposable
             if (lane.Work!.Cancel.IsCancellationRequested) Finish(lane, lane.Work, StopReason.Stopped);
         MakeRoom(lanes);
         lanes = [.. lanes.Where(l => l.Work != null)];
+        // While one lane makes room, the others wait with adding more. Otherwise all of them would run into the end, one after the other.
+        if (ContextSize - Used < Reserve && IsMakingRoom())
+        {
+            lanes = [.. lanes.Where(l => l.Work!.MayUseReserve)];
+            if (lanes.Length == 0) Thread.Sleep(5);   // its summary is just about to begin
+        }
         if (lanes.Length == 0) return;
 
         batch.Clear();
         var ready = new List<(Lane Lane, int Index)>();
         var taken = new List<(Lane Lane, int Count)>();
         // Lanes that are writing need one token each and go first. The rest of the batch is shared by the lanes that still have to read.
-        var room = lanes.Any(l => l.Unread == 1) ? PoliteBatch : BatchSize - lanes.Length;
+        // While somebody is writing, reading goes in bites that the graphics card takes in one go, so that everybody keeps moving.
+        var room = lanes.Any(l => l.Unread == 1) ? Math.Max(64, _readStep - lanes.Length) : BatchSize - lanes.Length;
         var readers = lanes.Count(l => l.Unread > 1);
         foreach (var lane in lanes.OrderBy(l => l.Unread))
         {
@@ -303,29 +334,41 @@ sealed class ModelEngine : IDisposable
         foreach (var (lane, index) in ready)
         {
             var work = lane.Work!;
-            var token = work.Sampler.Sample(_context.NativeHandle, index);
-            if (work.Written == 0) work.Started = Stopwatch.GetTimestamp();
-            if (token.IsEndOfGeneration(_model.Vocab)) { Finish(lane, work, StopReason.Finished); continue; }
-
-            lane.Tokens.Add(token);
-            work.Written++;
-            Interlocked.Increment(ref _written);
-            work.Decoder.Add(token);
-            var piece = work.Decoder.Read();
-            work.Text.Append(piece);
-            if (work.Written % 16 == 0) lane.Speed = work.Written / Stopwatch.GetElapsedTime(work.Started).TotalSeconds;
-            if (work.OnText?.Invoke(piece) == false) Finish(lane, work, StopReason.Stopped);
-            else if (work.Written >= work.MaxTokens) Finish(lane, work, StopReason.TooLong);
+            try { Write(lane, work, index); }
+            // Something wrong with one reply is no reason to stop the others.
+            catch (Exception e) { lane.Work = null; work.Sampler.Dispose(); work.Done.TrySetException(new InvalidOperationException($"The reply could not be written: {e.Message}", e)); }
         }
     }
+
+    /// <summary>Chooses the next token of one lane.</summary>
+    void Write(Lane lane, Work work, int index)
+    {
+        var token = work.Sampler.Sample(_context.NativeHandle, index);
+        if (work.Written == 0) work.Started = Stopwatch.GetTimestamp();
+        if (token.IsEndOfGeneration(_model.Vocab)) { Finish(lane, work, StopReason.Finished); return; }
+
+        lane.Tokens.Add(token);
+        work.Written++;
+        Interlocked.Increment(ref _written);
+        work.Decoder.Add(token);
+        var piece = work.Decoder.Read();
+        work.Text.Append(piece);
+        if (work.Written % 16 == 0) lane.Speed = work.Written / Stopwatch.GetElapsedTime(work.Started).TotalSeconds;
+        if (work.OnText?.Invoke(piece) == false) Finish(lane, work, StopReason.Stopped);
+        else if (work.Written >= work.MaxTokens) Finish(lane, work, StopReason.TooLong);
+    }
+
+    /// <summary>Whether a lane was told to summarise and has not finished that yet.</summary>
+    bool IsMakingRoom() => _lanes.Any(l => l.MakesRoomSince != 0 && (l.Work != null || Stopwatch.GetElapsedTime(l.MakesRoomSince).TotalSeconds < 5));
 
     /// <summary>When the shared context is full, the biggest lane has to stop and summarise.</summary>
     void MakeRoom(Lane[] lanes)
     {
         var busy = lanes.Where(l => l.Work != null).ToArray();
         var free = ContextSize - Used - busy.Length;
-        if (free <= 0 && busy.Length > 0) Finish(busy.MaxBy(l => l.Length)!, StopReason.ContextFull);
-        else if (free < Reserve && busy.Where(l => !l.Work!.MayUseReserve).MaxBy(l => l.Length) is { } biggest) Finish(biggest, StopReason.ContextFull);
+        // The one that is writing its summary is the last to be stopped, as that is what makes room.
+        if (free <= 0 && busy.Length > 0) Finish(busy.OrderBy(l => l.Work!.MayUseReserve).ThenByDescending(l => l.Length).First(), StopReason.ContextFull);
+        else if (free < Reserve && !IsMakingRoom() && busy.Where(l => !l.Work!.MayUseReserve).MaxBy(l => l.Length) is { } biggest) Finish(biggest, StopReason.ContextFull);
     }
 
     static void Finish(Lane lane, StopReason reason) => Finish(lane, lane.Work!, reason);
@@ -333,6 +376,7 @@ sealed class ModelEngine : IDisposable
     static void Finish(Lane lane, Work work, StopReason reason)
     {
         lane.Work = null;
+        if (reason == StopReason.ContextFull) lane.MakesRoomSince = Stopwatch.GetTimestamp();
         work.Sampler.Dispose();
         work.Done.TrySetResult(new(work.Text.ToString(), reason, work.Written, work.Written == 0 ? 0 : Stopwatch.GetElapsedTime(work.Started).TotalSeconds));
     }

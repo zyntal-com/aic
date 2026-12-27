@@ -12,7 +12,7 @@ sealed class Workspace(string root)
 {
     public string Root { get; } = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
 
-    static readonly HashSet<string> Skipped = new(StringComparer.OrdinalIgnoreCase) { ".git", ".vs", ".idea", ".svn", ".aicoding", "node_modules", "bin", "obj", "vendor", "packages", "dist", "__pycache__", ".venv", "venv", ".next", ".nuget", "TestResults" };
+    static readonly HashSet<string> Skipped = new(StringComparer.OrdinalIgnoreCase) { ".git", ".vs", ".idea", ".svn", ".aicoding", "node_modules", "bin", "obj", "vendor", "dist", "__pycache__", ".venv", "venv", ".next", ".nuget", "TestResults" };
 
     public string DataFolder => Path.Combine(Root, ".aicoding");
 
@@ -35,7 +35,10 @@ sealed class Workspace(string root)
         for (var part = full; part.Length > Root.Length; part = Path.GetDirectoryName(part)!)
             if ((File.Exists(part) || Directory.Exists(part)) && File.ResolveLinkTarget(part, returnFinalTarget: true) is { } target && !IsInside(target.FullName))
                 throw new ToolException($"{path} is a link to somewhere outside the project folder.");
-        if (forWriting && Relative(full).Split('/')[0].ToLowerInvariant() is ".git" or ".aicoding") throw new ToolException($"{path} is off limits.");
+// After the letter of the disk, a colon means a hidden part of a file or folder. No project needs that, and it is a way around the names below.
+        if (full.IndexOf(':', 2) >= 0) throw new ToolException($"\"{path}\" is not a valid path.");
+        // At any depth, as a project may hold other repositories, and also by the short name that Windows gives them.
+        if (forWriting && Relative(full).Split('/').Any(p => Regex.IsMatch(p, @"^(\.git|\.aicoding|git~\d+|aicodi~\d+)$", RegexOptions.IgnoreCase))) throw new ToolException($"{path} is off limits.");
         return full;
     }
 
@@ -44,23 +47,43 @@ sealed class Workspace(string root)
     public string Relative(string full) => Path.GetRelativePath(Root, full).Replace('\\', '/');
 
     /// <summary>All files that matter, without build output and packages.</summary>
-    public IEnumerable<string> Files(string? glob = null)
+    public IEnumerable<string> Files(string? glob = null) => Infos(glob).Select(f => f.FullName);
+
+    /// <summary>The same, with size and time, which come along for free.</summary>
+    public IEnumerable<FileInfo> Infos(string? glob = null)
     {
         var filter = string.IsNullOrWhiteSpace(glob) || glob is "." or "*" or "**" or "**/*" ? null : GlobToRegex(glob);
         var folders = new Stack<string>([Root]);
         while (folders.TryPop(out var folder))
         {
-            string[] files, below;
-            try { (files, below) = (Directory.GetFiles(folder), Directory.GetDirectories(folder)); }
+            FileSystemInfo[] found;
+            try { found = new DirectoryInfo(folder).GetFileSystemInfos(); }
             catch (Exception e) when (e is UnauthorizedAccessException or IOException) { continue; }
-            foreach (var file in files.Order(StringComparer.OrdinalIgnoreCase))
-                if (filter == null || filter.IsMatch(Relative(file))) yield return file;
-            foreach (var next in below.OrderDescending(StringComparer.OrdinalIgnoreCase))
-                if (!Skipped.Contains(Path.GetFileName(next)) && !File.GetAttributes(next).HasFlag(FileAttributes.ReparsePoint)) folders.Push(next);
+            // Links are not followed, as they may lead out of the project. Files that OneDrive keeps online are no links.
+            var inside = found.Where(f => !f.Attributes.HasFlag(FileAttributes.ReparsePoint) || f is FileInfo && f.LinkTarget == null).ToList();
+            // Another copy of the same project, made with "git worktree".
+            if (folder != Root && inside.OfType<FileInfo>().FirstOrDefault(f => f.Name == ".git") is { } link && IsWorktree(link)) continue;
+            foreach (var file in inside.OfType<FileInfo>().OrderBy(f => f.FullName, StringComparer.OrdinalIgnoreCase))
+                if (filter == null || filter.IsMatch(Relative(file.FullName))) yield return file;
+            foreach (var next in inside.Where(f => f is DirectoryInfo && !Skipped.Contains(f.Name) && !IsNuGet(f)).Select(f => f.FullName).OrderDescending(StringComparer.OrdinalIgnoreCase)) folders.Push(next);
         }
     }
 
-    static Regex GlobToRegex(string glob)
+    static bool IsWorktree(FileInfo link)
+    {
+        try { return link.Length < 2000 && File.ReadAllText(link.FullName).Replace('\\', '/').Contains("/worktrees/"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>Many projects keep their own code in "packages". Only the one that NuGet fills does not matter.</summary>
+    static bool IsNuGet(FileSystemInfo folder)
+    {
+        if (!folder.Name.Equals("packages", StringComparison.OrdinalIgnoreCase)) return false;
+        try { return ((DirectoryInfo)folder).EnumerateDirectories().Take(5).Any(d => d.EnumerateFiles("*.nupkg").Any()); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    internal static Regex GlobToRegex(string glob)
     {
         glob = glob.Trim().Replace('\\', '/');
         if (glob.StartsWith("./")) glob = glob[2..];
@@ -95,7 +118,8 @@ sealed class Workspace(string root)
 }
 
 /// <summary>What one task did to the files: guards against overwriting the work of others, and makes undo possible.</summary>
-sealed class FileSession(Workspace workspace)
+/// <param name="claim">Called before a file is changed. Refuses with a ToolException when the file belongs to another task.</param>
+sealed class FileSession(Workspace workspace, Action<string>? claim = null)
 {
     readonly Dictionary<string, string> _seen = new(StringComparer.OrdinalIgnoreCase);       // path, fingerprint when this task last saw it
     readonly Dictionary<string, (byte[]? Before, byte[]? After)> _changes = new(StringComparer.OrdinalIgnoreCase);
@@ -104,12 +128,19 @@ sealed class FileSession(Workspace workspace)
     readonly HashSet<string> _temporary = new(StringComparer.OrdinalIgnoreCase);
 
     public Workspace Workspace => workspace;
-    public IEnumerable<string> Changed => _changes.Where(c => !_temporary.Contains(c.Key) && !Same(c.Value.Before, c.Value.After)).Select(c => workspace.Relative(c.Key));
+
+    /// <summary>Takes a file for this task, until the task is over.</summary>
+    public void Claim(string full) => claim?.Invoke(full);
+
+    public IEnumerable<string> Changed { get { lock (Writing) return [.. _changes.Where(c => !_temporary.Contains(c.Key) && !Same(c.Value.Before, c.Value.After)).Select(c => workspace.Relative(c.Key))]; } }
 
     /// <summary>The lines of a file that were not there before this task.</summary>
     public IEnumerable<(int Number, string Text)> NewLines(string full)
     {
-        var old = _changes.TryGetValue(full, out var change) && change.Before != null ? Decode(change.Before, out _).ReplaceLineEndings("\n").Split('\n').ToHashSet() : [];
+        (byte[]? Before, byte[]? After) change;
+        bool known;
+        lock (Writing) known = _changes.TryGetValue(full, out change);
+        var old = known && change.Before != null ? Decode(change.Before, out _).ReplaceLineEndings("\n").Split('\n').ToHashSet() : [];
         return Decode(ReadShared(full), out _).ReplaceLineEndings("\n").Split('\n').Select((text, i) => (i + 1, text)).Where(l => !old.Contains(l.text));
     }
 
