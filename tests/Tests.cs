@@ -1280,4 +1280,37 @@ public sealed class Tests : IDisposable
         Assert.Contains("find_code", names);
         Assert.All(names, n => Assert.DoesNotMatch("write|edit|delete|run|web|plan|ask|changelog", n));
     }
+
+    [Fact]
+    public void Worker_that_gets_no_further_is_told()
+    {
+        var progress = new Progress();
+        List<int> told = [];
+        for (var step = 1; step <= 40; step++) if (progress.After(step, 1) != null) told.Add(step);
+        Assert.Equal([17, 27, 37], told);
+        Assert.Null(progress.After(41, 2));                       // a step was finished, so it counts from here
+        Assert.Null(progress.After(56, 2));
+        Assert.Contains("simpler way", progress.After(57, 2));
+    }
+
+    [Theory]
+    [InlineData("_check_levels2.py", true)]
+    [InlineData("src/_debug.js", true)]
+    [InlineData("_test_game.py", true)]
+    [InlineData("_diagnose.py", true)]
+    [InlineData("test_game.py", false)]
+    [InlineData("_layout.cshtml", false)]
+    [InlineData("_variables.scss", false)]
+    [InlineData("__init__.py", false)]
+    [InlineData("_template.html", false)]
+    [InlineData("_testimonials.html", false)]
+    public void Files_for_trying_are_recognised(string file, bool scratch) => Assert.Equal(scratch, Toolbox.IsScratch(file));
+
+    [Fact]
+    public void Practices_for_games_come_with_a_game()
+    {
+        var library = new Library(new Workspace(_root));
+        Assert.Contains(library.PracticesIn("Create a pacman game in python with pygame"), p => p.Name == "games");
+        Assert.DoesNotContain(library.PracticesIn("Add a login to the website"), p => p.Name == "games");
+    }
 }

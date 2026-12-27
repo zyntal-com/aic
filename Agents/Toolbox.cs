@@ -206,6 +206,9 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         return fresh.Count == 0 ? "" : "\n\n(Best practices for this kind of file. The style of the project and the wishes of the user go first.)\n" + string.Join("\n\n", fresh.Select(p => p.Text + style.Rules(p.Name)));
     }
 
+    /// <summary>A name such as _check_levels2.py or _debug.js, which nobody gives to a file that has to stay.</summary>
+    internal static bool IsScratch(string path) => Regex.IsMatch(Path.GetFileName(path), @"^_+(check|test|try|tmp|temp|debug|diagnos\w*|verify|sim\w*|scratch|probe)([_\-\d][\w\-]*)?\.\w+$", RegexOptions.IgnoreCase);
+
     async Task<string> Write(ToolArguments a, CancellationToken cancel)
     {
         var full = Workspace.Resolve(a["path"], forWriting: true);
@@ -214,8 +217,10 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         files.Claim(full);
         await permissions.Demand(who, "edit", Workspace.Relative(full), cancel);
         var isNew = !File.Exists(full);
+        // Some models forget to say that it is only for trying, and leave a row of these behind.
+        var isScratch = isNew && IsScratch(full);
         files.Write(full, content);
-        if (a.Flag("temporary")) files.MarkTemporary(full);
+        if (a.Flag("temporary") || isScratch) files.MarkTemporary(full);
         if (files.IsTemporary(full))
         {
             report($"tries something with {Workspace.Relative(full)}");

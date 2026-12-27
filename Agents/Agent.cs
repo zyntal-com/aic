@@ -83,6 +83,9 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
     /// <summary>Gets the final answer, and says what still has to be done before the agent may finish, or null when all is well.</summary>
     public Func<string, string?>? BeforeFinish { get; init; }
 
+    /// <summary>Called after every step with its number, and says what the agent has to hear, or null.</summary>
+    public Func<int, string?>? AfterStep { get; init; }
+
     public Action<string>? OnNotice { get; init; }
 
     /// <summary>The whole conversation, readable.</summary>
@@ -166,6 +169,7 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
             }
             if (parsed.Problem != null) results[^1] = (results[^1].Item1, $"{results[^1].Item2}\n\n(A call after this one was cut off, so it was not carried out. {parsed.Problem})");
             if (Heard() is { } heard) results[^1] = (results[^1].Item1, $"{results[^1].Item2}\n\n({heard})");
+            if (AfterStep?.Invoke(step) is { } hint) results[^1] = (results[^1].Item1, $"{results[^1].Item2}\n\n({hint})");
             results = Limited(results, engine.ContextSize / 2);
             _nextResults = results;
             _next = [.. engine.Format.Results(results, Thinking)];
