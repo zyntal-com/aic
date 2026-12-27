@@ -1348,4 +1348,49 @@ public sealed class Tests : IDisposable
         files.Swap(undo: true);
         Assert.False(File.Exists(Path.Combine(_root, "app", "game.py")));
     }
+
+    [Fact]
+    public void Results_of_a_search_are_read()
+    {
+        const string html = """
+            <a rel="nofollow" class="result__a" href="//duckduckgo.com/y.js?ad_domain=x.com">Advertisement</a> <a class="result__snippet" href="x">Buy</a>
+            <h2><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgetbootstrap.com%2Fdocs%2F&amp;rut=75">Get <b>Bootstrap</b> &amp; more</a></h2>
+            <a class="result__snippet" href="//x">The most <b>popular</b>
+              one</a>
+            <a rel="nofollow" class="result__a" href="javascript:alert(1)">Bad</a>
+            """;
+        Assert.Equal([("Get Bootstrap & more", "https://getbootstrap.com/docs/", "The most popular one")], WebTools.Results(html));
+    }
+
+    [Theory]
+    [InlineData("tool.exe", true)]
+    [InlineData("a/setup.ps1", true)]
+    [InlineData("x.EXE. ", true)]
+    [InlineData("bootstrap.min.css", false)]
+    [InlineData("jquery.js", false)]
+    [InlineData("photo.jpg", false)]
+    public void Programs_are_not_downloaded(string name, bool program) => Assert.Equal(program, WebTools.IsProgram(name));
+
+    [Fact]
+    public void Docker_on_another_machine_cannot_mount()
+    {
+        Assert.Contains("-v \"${PWD}:/app\"", Docker.Describe("npipe:////./pipe/dockerDesktopLinuxEngine"));
+        Assert.Contains("http://192.0.2.7:8090", Docker.Describe("ssh://me@192.0.2.7"));
+        Assert.Contains("cannot mount", Docker.Describe("tcp://192.0.2.7:2375"));
+    }
+
+    [Fact]
+    public async Task Web_asks_for_every_kind_apart()
+    {
+        List<string> asked = [];
+        var permissions = new Permissions(new Options(), (q, _) => { asked.Add(q); return Task.FromResult(Answer.Always); });
+        await permissions.Demand("t", "web", "search on DuckDuckGo: one", default);
+        await permissions.Demand("t", "web", "search on DuckDuckGo: two", default);
+        await permissions.Demand("t", "web", "https://cdn.example/a.css and save it as a.css", default);
+        await permissions.Demand("t", "web", "https://cdn.example/b.css and save it as b.css", default);
+        await permissions.Demand("t", "web", "https://cdn.example/page", default);
+        Assert.Equal(3, asked.Count);
+        Assert.Contains("every search", asked[0]);
+        Assert.Contains("wants to download: https://cdn.example/a.css and save it as a.css", asked[1]);
+    }
 }

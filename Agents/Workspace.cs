@@ -230,6 +230,18 @@ sealed class FileSession(Workspace workspace, Action<string>? claim = null)
         lock (Writing) if (File.Exists(full) && _changes.TryGetValue(full, out var change)) Remember(full, change.Before, ReadShared(full));
     }
 
+    /// <summary>Saves a file that was not there yet, exactly as it is.</summary>
+    public void WriteNew(string full, byte[] data)
+    {
+        lock (Writing)
+        {
+            if (File.Exists(full)) throw new ToolException("This file already exists.");
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllBytes(full, data);
+            Remember(full, null, data);
+        }
+    }
+
     void Remember(string full, byte[]? before, byte[]? after)
     {
         _changes[full] = (_changes.TryGetValue(full, out var known) ? known.Before : before, after);
