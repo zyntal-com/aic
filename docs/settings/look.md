@@ -21,6 +21,12 @@
 
 `/theme` shows them while you choose.
 
+### Logo at the start
+
+`splash` · on or off · default: `true`
+
+Shows the logo in large pixels while the model loads. Any key goes on to the app right away, and what you type is kept.
+
 ### Animations
 
 `animations` · on or off · default: `true`

@@ -54,6 +54,10 @@ sealed class App : IDisposable
         _screen.OnEscape = () => { if (_userCommand is { } mine) { try { mine.Cancel(); } catch (ObjectDisposedException) { } return; } if (_team?.Interrupt() != true && _team?.Tasks.Any(t => !t.IsOver) == true) Say("Workers go on. Use /stop to stop them.", Color.Dim); };
         _screen.OnSwitchMode = () => _permissions.Mode = (Mode)(((int)_permissions.Mode + 1) % 3);
         _commands = Commands();
+        Theme.Use(options.Theme);
+        Theme.Animated = options.Animations;
+        // With only a question to ask, there is nobody to look at it.
+        if (options.Splash) _screen.ShowSplash(() => _models.Find(options.Model) is { } file ? $"loading {file.Name}" : "one moment");
         ApplyLook();
         if (_screen.Interactive) _stats = new SystemStats(options, [_workspace.Root, _downloads.Folder], text => _screen.PrintBox("almost full", text, Color.Error));
     }
@@ -155,10 +159,15 @@ sealed class App : IDisposable
         // Made ready while the model loads. It says so when it is of no use in this project.
         if (_map.IsOn) InBackground(() => { if (!_map.Works) Say(_map.Problem, Color.Dim); return Task.CompletedTask; });
         await ConnectServers();
-        if (_models.All().Count == 0 && !await FirstModel()) return 0;
+        if (_models.All().Count == 0)
+        {
+            await _screen.EndSplash();
+            if (!await FirstModel()) return 0;
+        }
         // A setting that does not work must not close the door to the settings.
         try { await Load(); }
         catch (Exception e) when (e is not OutOfMemoryException) { Say($"The model could not be loaded: {e.Message}\nChoose another one with /model, or a smaller context in /settings.", Color.Error); }
+        await _screen.EndSplash();
         _ = LookForUpdate();
         Say(_library.RulesFile() is { } rules ? $"Following {rules}." : "This project has no AGENTS.md yet. /init studies the project and writes one, which is then always read, and a README.md.", Color.Dim);
         if (_team != null && (name == null ? _sessions.All().FirstOrDefault() : _sessions.All().FirstOrDefault(s => s.Name == name)) is { } last)
@@ -169,7 +178,7 @@ sealed class App : IDisposable
         else if (goOn && _team != null) Say("There is no earlier conversation in this folder.", Color.Dim);
         while (!_leaving && _screen.ReadLine() is { } line)
             try { await Handle(line); }
-// One command that goes wrong is no reason to end everything that is going on.
+            // One command that goes wrong is no reason to end everything that is going on.
             catch (Exception e) when (e is not OutOfMemoryException) { Say(e.Message, Color.Error); }
         return 0;
     }

@@ -12,6 +12,7 @@ A check of the whole project. **Please update: 0.1.0 has holes in what runs with
 - Every file has one owner at a time: tasks that share a file take turns, and the same work is not started twice.
 - The steps of a plan are fixed. A worker can add one, or skip one with a reason, but not quietly drop them.
 - **A map of the code** for large projects. The agents find classes, methods and who uses them without reading whole files, and so can you with `/map`. It keeps itself up to date, and can be turned off.
+- The logo in large pixels while the model loads. Any key skips it, and `/settings` turns it off.
 - A logo, the same in the app, on its icon and in the documentation.
 - Documentation of every setting, in the same groups as the settings screen.
 - `!command` runs in the background, and `Esc` stops it.

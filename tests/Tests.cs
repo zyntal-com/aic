@@ -1153,4 +1153,19 @@ public sealed class Tests : IDisposable
                 foreach (var choice in option["choices"]!.AsArray()) Assert.Contains($"| {choice!["name"]} |", style.Replace("&lt;", "<").Replace("&gt;", ">").Replace("\\|", "|"));
             }
     }
+
+    [Fact]
+    public void Logo_fits_in_every_window_at_every_moment()
+    {
+        foreach (var (width, rows) in new[] { (20, 1), (20, 5), (30, 20), (79, 21), (80, 60), (199, 57), (400, 100) })
+            foreach (var now in new[] { 0, 0.2, 0.7, 1.31, 5, 60 })
+                foreach (var gone in new[] { 0, 0.5, 1 })
+                {
+                    var lines = AiCoding.Ui.Logo.Paint(width, rows, now, gone, true);
+                    Assert.Equal(rows, lines.Count);
+                    Assert.All(lines, l => Assert.True(AiCoding.Ui.Screen.VisibleWidth(l) <= width));
+                    if (gone == 1) Assert.All(lines, l => Assert.Equal("", l));
+                }
+        Assert.Contains(AiCoding.Ui.Logo.Paint(79, 21, 0, 0, false), l => l != "");
+    }
 }

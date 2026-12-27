@@ -93,6 +93,7 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
             new("Colours and movement",
             [
                 Choice(nameof(Options.Theme), "Theme", [.. Theme.All.Select(t => (t.Name, $"{t.Frames[^1]}  {t.Description}"))]) with { AsList = true, Preview = Theme.Use },
+                Switch(nameof(Options.Splash), "Logo at the start"),
                 Switch(nameof(Options.Animations), "Animations"),
             ]),
             new("Screen", [Choice(nameof(Options.Layout), "Header and input", ("fixed", ""), ("flowing", ""))]),

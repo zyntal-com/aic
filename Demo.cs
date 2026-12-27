@@ -31,6 +31,7 @@ static class Demo
         };
         screen.Fixed = options.Layout != "flowing";
         using var watching = stats = new SystemStats(options, [Environment.CurrentDirectory], text => screen.PrintBox("almost full", text, Color.Error));
+        if (options.Splash) screen.ShowSplash(() => "loading a model that is not there");
         screen.PrintBox("you", "Make the alarm app remember several alarms, give the site a dark mode, and make the contact form safe.", Color.Accent);
         screen.Print("", "These are three separate things, so I let three workers do them at the same time. You will hear from me when they are ready.", Color.Text);
         screen.PrintBox("1 · plan", string.Join('\n', steps.Select((s, i) => $"{i + 1}. {s}")), Color.Task(1));
@@ -38,6 +39,8 @@ static class Demo
             ("3", "edited contact.php (+41 -6)"), ("3", "goes against your wishes, sent back: contact.php"), ("3", "edited contact.php (+3 -3)")];
         var number = 0;
         using var steady = new Timer(_ => { var (tag, text) = news[number++ % news.Length]; screen.Print(tag, text, Color.Task(int.Parse(tag))); }, null, 600, 900);
+        for (var i = 0; i < 35 && screen.ShowsSplash; i++) Thread.Sleep(100);
+        screen.EndSplash().Wait();
         while (screen.ReadLine() is { } line and not "/exit")
             switch (line)
             {

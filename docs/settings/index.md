@@ -73,6 +73,7 @@ all of them back, remove the file.
 | [`resumeAtStart`](memory.md#go-on-with-the-last-one-at-start) | Go on with the last one at start | Memory |
 | [`selfCheck`](agents.md#check-own-work-at-the-end) | Check own work at the end | Agents |
 | [`sessionFolder`](memory.md#kept-in) | Kept in | Memory |
+| [`splash`](look.md#logo-at-the-start) | Logo at the start | Look |
 | [`systemStats`](look.md#meters-in-the-status-line) | Meters in the status line | Look |
 | [`systemWarnings`](look.md#warn-when-almost-full) | Warn when almost full | Look |
 | [`temperature`](model.md#creativity) | Creativity | Model |

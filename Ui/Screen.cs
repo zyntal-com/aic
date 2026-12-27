@@ -91,7 +91,7 @@ sealed partial class Screen
         {
             _timer?.Dispose();
             _timer = null;
-            (_page, _panel) = (null, null);
+            (_page, _panel, _splash) = (null, null, null);
             ChooseScreen();
             if (Interactive) { Emit(Erase() + _above); _above.Clear(); }
         }
@@ -290,6 +290,7 @@ sealed partial class Screen
         int height;
         try { height = Console.WindowHeight; } catch (IOException) { return; }
         var width = WindowWidth;
+        if (_splash is { } splash) { DrawSplash(splash, width, height); return; }
         if (_panel is { } panel) { DrawPanel(panel, width, height); return; }
         var inner = width - 4;
         var lines = new List<string>();

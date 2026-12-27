@@ -74,6 +74,8 @@ sealed class Options
     public string Theme { get; set; } = "ember";
     [About("fixed: the header stays at the top and the input at the bottom, and only the middle moves (PgUp, PgDn or the mouse wheel). flowing: everything moves down with the text, as in an ordinary terminal.")]
     public string Layout { get; set; } = "fixed";
+    [About("Shows the logo in large pixels while the model loads. Any key goes on to the app.")]
+    public bool Splash { get; set; } = true;
     [About("Moving signs and travelling light while work is going on.")]
     public bool Animations { get; set; } = true;
     [About("Shows the processor, memory, graphics card and disk in the status line: green is fine, yellow is getting full, red is almost full.")]
