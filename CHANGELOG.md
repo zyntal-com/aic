@@ -4,6 +4,11 @@ All notable changes to this project are written down in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `/btw`: a chat beside the work, in a window on the left. Ask about the code or about what the team is doing, while the team goes on. It can look into the project, but it can change nothing. `Esc` or a click on ✕ closes it.
+
 ## [0.2.0] - 2026-12-27
 
 Checked from top to bottom, and tried with real work in a large project. [See what it did](https://github.com/zyntal-com/aic/blob/main/docs/results.md), also where it failed.

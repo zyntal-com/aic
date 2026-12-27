@@ -113,7 +113,7 @@ sealed class Gguf
         for (var i = 0; i < layers; i++)
             if (interval > 1 && (i + 1) % interval != 0) numbers += 0;
             else if (window > 0 && sliding.Length > 0 && sliding[i] != 0)
-                numbers += kv[i] * (Number("attention.key_length_swa", key) + Number("attention.value_length_swa", value)) * Math.Min(context, window * (options.ParallelTasks + 2) + 512);
+                numbers += kv[i] * (Number("attention.key_length_swa", key) + Number("attention.value_length_swa", value)) * Math.Min(context, window * Agents.Team.LanesFor(options) + 512);
             else numbers += kv[i] * (key + value) * context;
         var bytes = options.ContextPrecision == "f16" ? 2 : 34 / 32.0;
         // Of a model with experts nearly everything is in the experts, and only those move. Otherwise whole layers move, with their context.

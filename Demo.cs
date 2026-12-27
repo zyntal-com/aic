@@ -26,7 +26,7 @@ static class Demo
             Status = room => ($"{Color.Dim}demo · 12k of 256k · /exit leaves", stats?.Line(room - 34) ?? ""),
             Header = width => [.. Frame.Box("", [$"{Theme.Logo().Top}   your team of programmers", $"{Theme.Logo().Bottom}   {Color.Dim}a demonstration, without a model"], width, Color.Accent)],
             Mode = () => ("build", Color.Good),
-            Suggest = before => before.StartsWith('/') && !before.Contains(' ') ? [.. new[] { ("/exit", "Leave"), ("/ask", "Show a question"), ("/theme", "Choose colours"), ("/layout", "Fixed or flowing"), ("/may", "Show a request for permission"), ("/long", "The same for a long command") }.Where(c => c.Item1.StartsWith(before)).Select(c => new Suggestion(c.Item1, c.Item1, c.Item2))] : [],
+            Suggest = before => before.StartsWith('/') && !before.Contains(' ') ? [.. new[] { ("/exit", "Leave"), ("/ask", "Show a question"), ("/theme", "Choose colours"), ("/layout", "Fixed or flowing"), ("/btw ", "A chat beside the work"), ("/may", "Show a request for permission"), ("/long", "The same for a long command") }.Where(c => c.Item1.StartsWith(before)).Select(c => new Suggestion(c.Item1, c.Item1, c.Item2))] : [],
             Pages = () => [new("1", "● 1 Alarm app", Color.Task(1), () => [("writing · coder · step 4 · 6.6k context", Color.Busy), .. Plan()], () => (1, () => "", code + source[..Math.Min(source.Length, (int)(Seconds() * 300))]), _ => { })],
         };
         screen.Fixed = options.Layout != "flowing";
@@ -41,10 +41,16 @@ static class Demo
         using var steady = new Timer(_ => { var (tag, text) = news[number++ % news.Length]; screen.Print(tag, text, Color.Task(int.Parse(tag))); }, null, 600, 900);
         for (var i = 0; i < 35 && screen.ShowsSplash; i++) Thread.Sleep(100);
         screen.EndSplash().Wait();
+        List<(string, string)> said = [];
+        void Asked(string question) => said.AddRange([($"› {question}", Color.Accent), ("", ""), ("  read AlarmStore.cs", Color.Dim), ("A record compares by its values and not by its place in memory, so two alarms for the same time are equal without any extra code. For something that is only read and written to a file, that is just right.\n\nWith a class you would have to write Equals and GetHashCode yourself.", Color.Text), ("", "")]);
         while (screen.ReadLine() is { } line and not "/exit")
             switch (line)
             {
                 case "/ask": _ = screen.Ask("Which storage should the notes use?", [("JSON file", "simple, no packages"), ("SQLite", "for searching and large amounts")], default); break;
+                case { } btw when btw.StartsWith("/btw"):
+                    screen.OpenAside(new("btw", "Ask anything. This is only the demonstration, so the answer is always the same.", () => "", () => (said.Count, () => said), Asked));
+                    if (btw.Length > 5) Asked(btw[5..]);
+                    break;
                 case "/may": _ = screen.Ask("Task 1 wants to run: dotnet run --project src/Tools", default); break;
                 case "/long": _ = screen.Ask("Task 1 wants to run: " + string.Join('\n', Enumerable.Range(1, 30).Select(i => $"Write-Output {i}")) + "\nRemove-Item C:\\important -Recurse", default); break;
                 case "/layout": screen.Fixed = !screen.Fixed; break;

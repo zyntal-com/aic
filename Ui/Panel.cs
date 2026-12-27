@@ -47,7 +47,7 @@ sealed partial class Screen
     PanelState? _panel;
 
     /// <summary>Something else covers the conversation now.</summary>
-    bool IsCovered => _page != null || _panel != null || _splash != null;
+    bool IsCovered => _page != null || _panel != null || _splash != null || _aside != null;
 
     /// <summary>Opens the settings and returns when the user closes them.</summary>
     /// <param name="build">Makes the tabs. Called again after every change.</param>

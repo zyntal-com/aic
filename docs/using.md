@@ -32,6 +32,19 @@ not started twice.
 Workers make numbered steps before they start, and you see them being ticked off. The steps stay as they are: a worker can add one at the end,
 or skip one with a reason, but not quietly rewrite or drop them.
 
+## A chat beside the work
+
+`/btw why is this a record and not a class?` opens a window on the left, while you still see the team working on the right. Talk there about the code, about
+what the team is doing, or about programming in general.
+
+- **It can only look.** It reads files, searches, and uses the map and git. It has no tools to change or run anything.
+- **The team does not hear it.** When you want something changed, close the window and tell the team.
+- `Esc` or a click on ✕ closes it. `/btw` opens it again with everything that was said, until `/new` or another model.
+- When a worker asks for permission in the meantime, close the window first. So a "yes" in the chat never approves a command.
+- In a window of less than 100 columns it takes the whole screen.
+
+It shares the graphics card with the team, so everybody is a little slower while it answers.
+
 ## Large projects
 
 aic keeps a map of your code: which classes, methods and functions there are, on which lines, and who uses them. The agents look things
@@ -52,6 +65,7 @@ by the model, costs no tokens, and only reads again what changed.
 |---|---|
 | `/plan add a login`, `/go` | make a plan, carry it out |
 | `/tasks`, `/log 1` | all tasks; everything a worker thought and did |
+| `/btw why ...?` | a chat [beside the work](#a-chat-beside-the-work) that can only look and answer |
 | `/tell 1 use PDO`, `/stop 1` | tell a running worker something; stop it |
 | `/undo 1`, `/redo 1` | put back what a task changed (until you close aic) |
 | `/diff`, `/commit` | what changed; commit exactly the files of the work |

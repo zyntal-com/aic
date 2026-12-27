@@ -286,6 +286,21 @@ sealed class App : IDisposable
         Working.Say(text);
     }
 
+    /// <summary>Opens the conversation beside the work. The team goes on, and does not hear it.</summary>
+    void ByTheWay(string question)
+    {
+        var side = Working.Side;
+        _screen.OpenAside(new("btw", "Ask anything: about the code, about what the team is doing, or about programming. This chat can look into your project, but it can change nothing, and the team does not hear it.\n\nEsc or ✕ closes it. /btw opens it again, with everything that was said.",
+            () => side.Doing, () => (side.Version, () => side.Said.SelectMany(s => s.Kind switch
+            {
+                SideChat.Kind.User => [("", ""), ($"› {s.Text}", Color.Accent), ("", "")],
+                SideChat.Kind.Step => [($"  {s.Text}", Color.Dim)],
+                SideChat.Kind.Problem => [(s.Text, Color.Error)],
+                _ => new (string, string)[] { (s.Text, Color.Text) },
+            }).SkipWhile(l => l.Item1 == "")), side.Ask));
+        if (question != "") side.Ask(question);
+    }
+
     CancellationTokenSource? _userCommand;
     (string Text, long Since) _userRuns;
 
@@ -507,6 +522,7 @@ sealed class App : IDisposable
             })),
             new("forget", "number", "Forget something (see /memory for the numbers)", r => Done(() => Say(int.TryParse(r, out var n) && _memory.Forget(n) is { } gone ? $"Forgotten: {gone}" : "There is no such number. See /memory.", Color.Memory))),
             new("practices", "", "The best practices, roles, skills and commands in use", _ => Done(ShowLibrary)),
+            new("btw", "[question]", "A chat beside the work, in a window on the left. It can only look and answer", r => Done(() => ByTheWay(r))),
             new("new", "", "Start a new conversation", _ => Restart(_sessions.Start(), "A new conversation.")),
             new("resume", "[last]", "Go on with an earlier conversation in this folder", r => Resume(r)),
             new("sessions", "", "The conversations in all your project folders", _ => Done(ShowSessions)),
