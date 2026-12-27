@@ -15,7 +15,8 @@ with aic 0.2.0 while it was being finished.
 |---|---|---|
 | **12 GB or more** | **MiniCPM5 15B IQ3_M** | The best and the fastest in our tests. 11.3 GB with 256k of context |
 | **16 GB**, and you want to try another one | Gemma 4 12B QAT Q4_0, with thinking on | Did well with thinking in an older version of aic. 10.5 GB |
-| **8 to 10 GB** | MiniCPM5 15B IQ3_M with a smaller context, or a part of it in [normal memory](#part-of-the-model-in-normal-memory) | 8.0 GB with 32k of context. 8.2 GB with 256k and half of the experts in normal memory, but slower |
+| **10 GB** | MiniCPM5 15B IQ3_M with 32k of context | 8.0 GB, at full speed. Good for small tasks, one at a time |
+| **8 GB** | MiniCPM5 15B IQ3_M with its experts in [normal memory](#part-of-the-model-in-normal-memory) | 5.2 GB with 256k of context, but it writes about six times slower. We measured this on a larger card |
 
 `/model`, tab *Recommended*, downloads them for you.
 
