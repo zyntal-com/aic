@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 - `/btw`: a chat beside the work, in a window on the left. Ask about the code or about what the team is doing, while the team goes on. It can look into the project, but it can change nothing. `Esc` or a click on ✕ closes it.
+- Good habits for games: speed that does not depend on the computer, a safe start, levels that can be won, and testing the play itself.
+
+### Fixed
+- A worker that keeps trying without finishing a step is told to take another way, instead of going round in circles until its steps are used up.
+- "It does not work" goes straight to a coder who has to repair it and prove it, and not first to somebody who only looks.
+- Test scripts such as `_check_levels2.py` are cleaned up, also when the worker forgot to say that they are temporary.
 
 ## [0.2.0] - 2026-12-27
 

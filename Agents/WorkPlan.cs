@@ -3,6 +3,26 @@ using System.Text.RegularExpressions;
 namespace AiCoding.Agents;
 
 /// <summary>One step: ' ' is open, '~' busy, 'x' done and '-' skipped, with the reason.</summary>
+/// <summary>Notices that a worker gets no further: it keeps trying, and no step of its plan is finished. Repeating exactly the same is noticed elsewhere.</summary>
+sealed class Progress
+{
+    const int First = 16, Again = 10;
+    int _closed = -1, _since, _told;
+
+    /// <param name="step">How many steps the worker has taken.</param>
+    /// <param name="closed">How many steps of its plan are finished.</param>
+    /// <returns>What to tell it, or null.</returns>
+    public string? After(int step, int closed)
+    {
+        if (closed != _closed) (_closed, _since, _told) = (closed, step, 0);
+        var stuck = step - _since;
+        if (stuck < First + _told * Again) return null;
+        return ++_told == 1
+            ? $"You have tried for {stuck} steps now without finishing a step of your plan. If the work is really done, update the plan. If not, this way does not work: stop checking the same thing again, and write no more scripts for it. Think about the cause in two sentences, and then take a really different and simpler way. Do not count or line up characters yourself: let the program do that when it runs."
+            : $"Still no step finished after {stuck} steps. Make the simplest version that works, even if it is less beautiful, test that once, and go on with the next step. Say in your report what is left.";
+    }
+}
+
 sealed record PlanStep(char State, string Text, string Why = "")
 {
     public bool IsOver => State is 'x' or '-';

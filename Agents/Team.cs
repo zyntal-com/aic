@@ -161,6 +161,8 @@ sealed partial class Team : IDisposable
             - A worker knows nothing about this conversation. Put everything it needs in the instructions: the goal, the files, the names and interfaces to use, what the user asked for in their own words, and how to know that it works.
             - One coherent change is one task. A new class together with the code that uses it is one task. Only split work into several tasks when the parts are independent and touch different files. When parts depend on each other, either make it one task, or use "after" and state the exact names they share.
             - Every file has one owner at a time. Name the files of every task in "files"; tasks that share a file take turns by themselves. Never start a second task for work that is already given out: to add something use tell_task, and to replace it use stop_task first.
+            - The user says that something does not work: that is one task for the coder, and not first one to investigate. Tell it to make the mistake happen in a small test, find the cause, repair it, and prove with the same test that it is gone. Give it the words of the user, and say that the program must still do everything it is meant to do: taking away a rule or a feature is no repair.
+            - A program that only starts was not tested. Say in the instructions what the user must be able to do with it, and let that be tested.
             - For big work: a task of the reviewer role after the others is worthwhile. For small work it is not.
             - After you have started the tasks, tell the user in one sentence what happens now, and stop. You get a message when they are finished. Do not wait or check.
             - When reports come in: tell the user briefly what was done and what they need to know, including what failed or was not tested. Never say that a task did something before its report is there. Only claim what a report says or what you looked up in the files. Do not start more work that nobody asked for, except to repair something that failed.
@@ -383,9 +385,10 @@ sealed partial class Team : IDisposable
                 return box.Unchecked.Any(NeedsTest) ? $"You changed {string.Join(", ", box.Unchecked)} and have not run anything since. Build, test or try it now, and repair what is wrong. If that is really impossible here, say why and finish." : null;
             }
             List<Tool> tools = [.. box.Reading(), .. task.CanWrite ? [.. box.Working(), .. McpTools(task)] : (Tool[])[]];
+            var progress = new Progress();
             task.Agent = new Agent(_engine, lane, WorkerInstructions(task, practices), tools, task.Activity)
             {
-                Thinking = task.ThinkingBudget > 0, ThinkingBudget = task.ThinkingBudget, MaxSteps = _options.MaxSteps, Assignment = assignment,
+                Thinking = task.ThinkingBudget > 0, ThinkingBudget = task.ThinkingBudget, MaxSteps = _options.MaxSteps, Assignment = assignment, AfterStep = step => progress.After(step, box.Plan.Count(p => p.IsOver)),
                 Compression = _options.Compression, CompressAt = (int)(_engine.ContextSize / 100.0 * _options.CompressAt),
                 Temperature = float.TryParse(task.Role.Get("temperature"), System.Globalization.CultureInfo.InvariantCulture, out var temperature) ? temperature : null,
                 OnNotice = Report,
