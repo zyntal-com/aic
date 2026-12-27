@@ -56,6 +56,25 @@ Translate the interface into: $ARGUMENTS
 
 Longer instructions that a worker reads when it needs them, by their `description`.
 
+## Starters (`starters`)
+
+A tested, working beginning for a kind of project. A small model changes something that works much better than it begins from nothing. When your request
+fits, aic puts the files into the project before the worker begins, and the worker changes them into what you asked for.
+
+`starters\maze-game-pygame.md` says when it fits and how to change it, and the folder `starters\maze-game-pygame` beside it holds the files:
+
+```markdown
+---
+description: a complete game in a maze with pygame
+words: pacman, maze
+needs: python, pygame
+---
+What to change, what to leave alone, and which test to run.
+```
+
+It fits when your request has one of the `words`, and one of `needs` if there are any. Files that exist already are never overwritten, and `/undo` takes
+them away again. Make your own from a project that you begin with often.
+
 ## Checks and formatters
 
 In `/settings`, tab Tools. A check runs after every change of such a file, for example `php -l {file}`. A formatter puts the file in shape,

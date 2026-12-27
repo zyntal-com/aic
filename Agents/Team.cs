@@ -60,6 +60,7 @@ sealed partial class Team : IDisposable
     readonly List<McpConnection> _servers;
     readonly NoteTaker _notes;
     readonly Agent _coordinator;
+    readonly Toolbox _looking;
     readonly List<WorkItem> _tasks = [];
     readonly Stack<Lane> _freeLanes = [];
     readonly Channel<string> _inbox = Channel.CreateUnbounded<string>();
@@ -101,7 +102,7 @@ sealed partial class Team : IDisposable
         }
         for (var i = options.ParallelTasks; i >= 1; i--) _freeLanes.Push(engine[i]);
         _notes = new NoteTaker(engine, engine[options.ParallelTasks + 1], memory);
-        var looking = new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, screen, "The coordinator", text => screen.Print("", text, Color.Dim, 1));
+        var looking = _looking = new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, screen, "The coordinator", text => screen.Print("", text, Color.Dim, 1));
         _coordinator = new Agent(engine, engine[0], CoordinatorInstructions(session.Recall()), [.. looking.Reading(), .. CoordinatorTools()], Activity)
         {
             Thinking = options.ThinkingBudget("coordinator", null) > 0, ThinkingBudget = options.ThinkingBudget("coordinator", null), MaxSteps = 40, Compression = options.Compression, CompressAt = (int)(engine.ContextSize / 100.0 * options.CompressAt),
@@ -166,7 +167,7 @@ sealed partial class Team : IDisposable
             - For big work: a task of the reviewer role after the others is worthwhile. For small work it is not.
             - After you have started the tasks, tell the user in one sentence what happens now, and stop. You get a message when they are finished. Do not wait or check.
             - When reports come in: tell the user briefly what was done and what they need to know, including what failed or was not tested. Never say that a task did something before its report is there. Only claim what a report says or what you looked up in the files. Do not start more work that nobody asked for, except to repair something that failed.
-            - {(_options.Questions != "auto" && _screen.Interactive ? "If a request can be understood in very different ways, or an important decision is open (which database, which design, replace or keep), use ask_user before you start tasks: one question with 2 to 5 choices, the one you advise first. Do not ask about small things; choose and say what you chose." : "Nobody can answer questions now. Choose what is most sensible, and say what you chose.")}
+            - {(_options.Questions != "auto" && _screen.Interactive ? "If a request can be understood in very different ways, or an important decision is open (which database, which design, replace or keep), use ask_user before you start tasks: one question with 2 to 5 choices, the one you advise first. Do not ask about small things; choose and say what you chose. Never ask what the user already said. An empty project is no question: it means that you begin from nothing." : "Nobody can answer questions now. Choose what is most sensible, and say what you chose.")}
             - Git: messages say how the repository stands when that changed. Look at the log or the diff when that explains something. Never commit or push; the user has /commit for that. Mention it when files that were already changed by the user are changed again.
             - When the user states a lasting wish about how they want to work, use remember.
             - Every message starts with lines between square brackets, such as the mode. They come from the app and not from the user: use them, but never repeat them. In build and auto mode, start the work directly. Only in plan mode nothing may be changed: study the project, ask what you need to know, and then use save_plan with a concrete plan: the steps, the files, the decisions and how it will be tested.
@@ -360,6 +361,21 @@ sealed partial class Team : IDisposable
             // Said once more at the end, where the model pays the most attention.
             var wishes = _memory.Describe() + string.Concat(practices.Select(p => _style.Rules(p.Name)));
             if (wishes != "") assignment += $"\n\n{wishes}";
+            if (StarterOf(task) is { } starter)
+                try
+                {
+                    var told = await box.Begin(starter, task.Cancel.Token);
+                    // In the words of the user, and not with the files and folders that the coordinator thought up before these were there.
+                    assignment = $"""
+                        The user asked for this:
+                        {_looking.UserSaid}
+
+                        The app has put a tested, working beginning into the project already: {starter.Name}, {starter.Get("description")}. {told}
+
+                        Your task: change these files with edit_file, in small steps, until they are what the user asked for. Everything that is not mentioned stays as it is, as it works. Make no other files and folders for the same thing. Run the test after every change. Say in your report how it is started, what was there already, and what you changed.{(wishes == "" ? "" : $"\n\n{wishes}")}
+                        """;
+                }
+                catch (ToolException) { /* the user does not want these files, so it begins from nothing */ }
             var checkedItself = false;
             string? WhatIsLeft(Toolbox box)
             {
@@ -452,6 +468,10 @@ sealed partial class Team : IDisposable
         {_workspace.Overview(Math.Clamp(_engine.ContextSize / 1000, 20, 150))}{Core()}
         """;
 
+    /// <summary>A tested beginning for this task, as long as nothing of it is in the project yet.</summary>
+    Document? StarterOf(WorkItem task) => task.CanWrite && _library.StarterFor(_looking.UserSaid) is { } starter
+        && !Directory.GetFiles(starter.Folder).Any(f => _workspace.Files(Path.GetFileName(f)).Any()) ? starter : null;
+
     static readonly string[] Known = ["dotnet", "php", "composer", "node", "npm", "python", "git"];
 
     IEnumerable<Tool> McpTools(WorkItem task) => _servers.SelectMany(server => server.Tools.Select(tool => new Tool(tool, async (a, cancel) =>
@@ -481,6 +501,7 @@ sealed partial class Team : IDisposable
         _session.Log("User", text);
         if (_options.LearnPreferences) _ = Learn(text);
         _onlyLook = AsksToOnlyLook(text);
+        _looking.UserSaid = text;
         Post(text);
     }
 

@@ -100,6 +100,8 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     /// <summary>Tools that change files or run things.</summary>
     public List<Tool> Working() =>
     [
+        .. library.All("starters") is not { Count: > 0 } starters ? (Tool[])[] : [new("use_starter", $"Puts the files of a tested, working starter into the project, to build on. Much better than beginning from nothing. There are: {string.Join("; ", starters.Select(s => $"{s.Name} ({s.Get("description")})"))}",
+            [new("name", "The name of the starter"), new("folder", "Optional folder in the project to put it in", Required: false)], UseStarter)],
         new("write_file", "Creates a file, or replaces the whole content of an existing file. To change a part of a file use edit_file.",
             [new("path", "Path relative to the project folder"), new("content", "The complete content"), new("temporary", "true for a file that only serves to try something. It is removed by itself when you finish, so never delete it yourself", "boolean", false)], Write),
         new("edit_file", "Replaces a piece of text in a file. Read the file first.",
@@ -113,7 +115,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
             Changed(full, $"deleted {Workspace.Relative(full)}");
             return "Deleted.";
         }),
-        new("run_command", "Runs a command in Windows PowerShell 5.1 (not bash) in the project folder and returns its output. Use it to build, test and check. It cannot answer questions or keep a program running.",
+        new("run_command", "Runs a command in PowerShell (not bash) in the project folder and returns its output. Use it to build, test and check. It cannot answer questions or keep a program running.",
             [new("command", "The command"), new("timeout", "Seconds before it is stopped", "integer", false)], RunCommand),
         .. !changelog.IsOn ? (Tool[])[] : [new("add_to_changelog", "Writes one change to CHANGELOG.md, in the right place and form. The only way to change that file. Use it once for every change that a user of the project notices, when the work is done.",
             [new("kind", string.Join(", ", Changelog.Kinds)), new("text", "One sentence for the users of the project: what is different for them now, and not which files or functions changed")], (a, _) =>
@@ -131,12 +133,24 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
 
     int _asked;
 
+    /// <summary>The last message of the user, whose answer must not be asked for once more.</summary>
+    public string UserSaid { get; set; } = "";
+
+    /// <summary>Whether a choice only repeats what the user asked for. Short choices, such as "JSON file", say too little to know.</summary>
+    internal static bool IsAlreadySaid(string choice, string said)
+    {
+        static HashSet<string> Words(string text) => [.. Regex.Matches(text.ToLowerInvariant(), @"\w{2,}|\d").Select(m => m.Value)];
+        var (words, known) = (Words(choice), Words(said));
+        return words.Count >= 5 && words.Count(known.Contains) >= words.Count * 0.7;
+    }
+
     async Task<string> AskUser(ToolArguments a, CancellationToken cancel)
     {
         if (++_asked > 4) throw new ToolException("You have asked enough. Choose what is most sensible, and mention it in the end.");
         var choices = a.Lines("choices").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(c => Regex.Replace(c, @"^(?:[-*]|\d+[.)])\s*", "").Trim('*')).Where(c => c != "")
             .Select(c => c.Split(':', 2, StringSplitOptions.TrimEntries) is [var label, var description] ? (label.Trim('*'), description) : (c, "")).Take(6).ToList();
         if (choices.Count < 2) throw new ToolException("Give at least two choices, each on its own line.");
+        if (choices.FirstOrDefault(c => IsAlreadySaid(c.Item1, UserSaid)).Item1 is { } known) throw new ToolException($"Not asked: the user already said this in the message: \"{known}\". Do that now. Choose the details yourself and say what you chose.");
         return $"The user answers: {await screen!.Ask($"{who} asks: {a["question"].Trim()}", choices, cancel)}";
     }
 
@@ -209,6 +223,38 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     /// <summary>A name such as _check_levels2.py or _debug.js, which nobody gives to a file that has to stay.</summary>
     internal static bool IsScratch(string path) => Regex.IsMatch(Path.GetFileName(path), @"^_+(check|test|try|tmp|temp|debug|diagnos\w*|verify|sim\w*|scratch|probe)([_\-\d][\w\-]*)?\.\w+$", RegexOptions.IgnoreCase);
 
+    // The files of the starter that this task began with, and the lines that say something.
+    readonly Dictionary<string, HashSet<string>> _started = new(StringComparer.OrdinalIgnoreCase);
+
+    static IEnumerable<string> TellingLines(string text) => text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 15);
+
+    /// <summary>The file that a new one is mostly a copy of, or null. Small models like to write everything once more under another name, and lose what worked.</summary>
+    internal static string? CopyOf(string content, IReadOnlyDictionary<string, HashSet<string>> started)
+    {
+        var lines = TellingLines(content).ToList();
+        return lines.Count < 30 ? null : started.Where(s => lines.Count(s.Value.Contains) >= lines.Count * 0.2).Select(s => s.Key).FirstOrDefault();
+    }
+
+    /// <summary>Puts a starter into the project before the work begins.</summary>
+    /// <returns>What the worker has to know about it.</returns>
+    public Task<string> Begin(Document starter, CancellationToken cancel) => UseStarter(new(new() { ["name"] = starter.Name }), cancel);
+
+    async Task<string> UseStarter(ToolArguments a, CancellationToken cancel)
+    {
+        var starter = library.Find("starters", a["name"].Trim()) is { } found && Directory.Exists(found.Folder) ? found : throw new ToolException("There is no such starter.");
+        var parts = Directory.GetFiles(starter.Folder).Order().Select(f => (From: f, To: Workspace.Resolve(Path.Combine(a.Optional("folder")?.Trim() ?? "", Path.GetFileName(f)), forWriting: true))).ToList();
+        if (parts.FirstOrDefault(f => File.Exists(f.To)).To is { } there) throw new ToolException($"{Workspace.Relative(there)} exists already, so nothing was changed. Choose another folder, or go on with what is there.");
+        foreach (var (_, to) in parts) files.Claim(to);
+        await permissions.Demand(who, "edit", $"starter {starter.Name}: {string.Join(", ", parts.Select(f => Workspace.Relative(f.To)))}", cancel);
+        foreach (var (from, to) in parts)
+        {
+            files.Write(to, File.ReadAllText(from));
+            _started[Workspace.Relative(to)] = [.. TellingLines(File.ReadAllText(from))];
+            Changed(to, $"created {Workspace.Relative(to)} from the starter {starter.Name}");
+        }
+        return $"These files are in the project now: {string.Join(", ", parts.Select(f => Workspace.Relative(f.To)))}. Read them before you change them.\n\n{starter.Text}";
+    }
+
     async Task<string> Write(ToolArguments a, CancellationToken cancel)
     {
         var full = Workspace.Resolve(a["path"], forWriting: true);
@@ -219,6 +265,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         var isNew = !File.Exists(full);
         // Some models forget to say that it is only for trying, and leave a row of these behind.
         var isScratch = isNew && IsScratch(full);
+        if (isNew && CopyOf(content, _started) is { } original) throw new ToolException($"Not written: this is {original} once more under another name, and that one works already. Change {original} with edit_file, one part at a time. The name of the file does not matter, also when your instructions say another one.");
         files.Write(full, content);
         if (a.Flag("temporary") || isScratch) files.MarkTemporary(full);
         if (files.IsTemporary(full))
