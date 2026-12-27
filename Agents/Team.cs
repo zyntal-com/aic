@@ -53,6 +53,7 @@ sealed class Team : IDisposable
     readonly StyleGuide _style;
     readonly Git _git;
     readonly Changelog _changelog;
+    readonly CodeMap _map;
     readonly Permissions _permissions;
     readonly Session _session;
     readonly Screen _screen;
@@ -85,10 +86,10 @@ sealed class Team : IDisposable
     public static int LanesFor(Options options) => options.ParallelTasks + 2;
 
     /// <param name="earlier">Tasks of before a new conversation or another model. They are over, but can still be undone and committed.</param>
-    public Team(ModelEngine engine, Options options, Workspace workspace, Library library, LongTermMemory memory, StyleGuide style, Git git, Permissions permissions, Session session, Screen screen, List<McpConnection> servers, Team? earlier = null)
+    public Team(ModelEngine engine, Options options, Workspace workspace, Library library, LongTermMemory memory, StyleGuide style, Git git, Permissions permissions, Session session, Screen screen, List<McpConnection> servers, CodeMap map, Team? earlier = null)
     {
         (_engine, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers) = (engine, options, workspace, library, memory, style, git, permissions, session, screen, servers);
-        _changelog = new Changelog(workspace, options);
+        (_changelog, _map) = (new Changelog(workspace, options), map);
         if (earlier != null)
         {
             _tasks.AddRange(earlier.Tasks.Where(t => t.IsOver));
@@ -97,7 +98,7 @@ sealed class Team : IDisposable
         }
         for (var i = options.ParallelTasks; i >= 1; i--) _freeLanes.Push(engine[i]);
         _notes = new NoteTaker(engine, engine[options.ParallelTasks + 1], memory);
-        var looking = new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, screen, "The coordinator", text => screen.Print("", text, Color.Dim, 1));
+        var looking = new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, screen, "The coordinator", text => screen.Print("", text, Color.Dim, 1));
         _coordinator = new Agent(engine, engine[0], CoordinatorInstructions(session.Recall()), [.. looking.Reading(), .. CoordinatorTools()], Activity)
         {
             Thinking = options.ThinkingBudget("coordinator", null) > 0, ThinkingBudget = options.ThinkingBudget("coordinator", null), MaxSteps = 40, Compression = options.Compression, CompressAt = (int)(engine.ContextSize / 100.0 * options.CompressAt),
@@ -122,7 +123,7 @@ sealed class Team : IDisposable
             You are the coordinator of a small team of programmers, in a console app on the user's Windows PC. You talk with the user, decide what has to be done, and give the work to your workers. Up to {_options.ParallelTasks} of them work at the same time.
 
             # How you work
-            - Questions about the project: look with list_files, search and read_file, and answer yourself. Questions about programming in general: just answer.
+            - Questions about the project: look with {(_map.Works ? "find_code, code_map, " : "")}list_files, search and read_file, and answer yourself. Questions about programming in general: just answer.
             - Anything that changes files or runs something: use start_task. You cannot change files yourself, so never say that you did.
             - Look at the project first when that helps you to write good instructions. Do not read more than you need.
             - A worker knows nothing about this conversation. Put everything it needs in the instructions: the goal, the files, the names and interfaces to use, what the user asked for in their own words, and how to know that it works.
@@ -142,7 +143,7 @@ sealed class Team : IDisposable
             {_memory.Describe()}
             {_library.ProjectRules()}
             # The project: {_workspace.Root}
-            {_workspace.Overview()}
+            {_workspace.Overview()}{Core()}
             {(earlier == "" ? "" : $"\n# The conversation so far, from before a restart. All tasks in it are over\n{earlier}")}
             """;
     }
@@ -305,7 +306,7 @@ sealed class Team : IDisposable
         }
         try
         {
-            var box = task.Toolbox = new Toolbox(task.Files, _permissions, _options, _library, _memory, _style, _git, _changelog, _screen, $"Task {task.Id}", Report, Detail);
+            var box = task.Toolbox = new Toolbox(task.Files, _permissions, _options, _library, _memory, _style, _git, _changelog, _map, _screen, $"Task {task.Id}", Report, Detail);
             var practices = _library.PracticesIn(task.Instructions + " " + task.Title);
             box.AlreadyKnows(practices);
             var assignment = task.Instructions + string.Concat(before.Select(b => $"\n\nReport of task {b.Id} ({b.Title}), which came before yours:\n{b.Report}\nChanged files: {string.Join(", ", b.Files.Changed)}"));
@@ -375,6 +376,9 @@ sealed class Team : IDisposable
         }
     }
 
+    /// <summary>In a large project: what the rest leans on.</summary>
+    string Core() => _map.Works && _map.Core(25) is { Length: > 0 } core ? $"\n\nUsed the most in this project (find_code tells more):\n{core}" : "";
+
     // Style sheets and texts cannot be run, and neither can code without its program.
     static bool NeedsTest(string file) => !(file.EndsWith(".php", StringComparison.OrdinalIgnoreCase) && Shell.Find("php") == null) && Path.GetExtension(file).ToLowerInvariant() is not (".md" or ".txt" or ".css" or ".scss" or ".html" or ".json" or ".xml" or ".svg" or ".yml" or ".yaml" or ".gitignore" or ".editorconfig" or "");
 
@@ -397,7 +401,7 @@ sealed class Team : IDisposable
         {string.Join("\n\n", practices.Select(p => p.Text + _style.Rules(p.Name)))}
 
         # The project
-        {_workspace.Overview()}
+        {_workspace.Overview()}{Core()}
         """;
 
     static readonly string[] Known = ["dotnet", "php", "composer", "node", "npm", "python", "git"];

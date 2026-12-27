@@ -11,7 +11,7 @@ using AiCoding.Ui;
 namespace AiCoding.Agents;
 
 /// <summary>The tools of one agent.</summary>
-sealed class Toolbox(FileSession files, Permissions permissions, Options options, Library library, LongTermMemory memory, StyleGuide style, Git git, Changelog changelog, Screen? screen, string who, Action<string> report, Action<string>? detail = null)
+sealed class Toolbox(FileSession files, Permissions permissions, Options options, Library library, LongTermMemory memory, StyleGuide style, Git git, Changelog changelog, CodeMap map, Screen? screen, string who, Action<string> report, Action<string>? detail = null)
 {
     readonly HashSet<string> _advised = [];
     readonly List<string> _unchecked = [];
@@ -73,6 +73,13 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     [
         new("list_files", "Lists the files in the project. Build output and packages are left out.",
             [new("pattern", "Optional filter such as src/**/*.cs or *.php", Required: false)], (a, _) => Task.FromResult(List(a))),
+        .. !map.Works ? (Tool[])[] :
+        [
+            new("find_code", "Finds where a class, method or function is made, with its exact lines, and where it is used. The quickest way to find code: use this before search, and then read only those lines with read_file.",
+                [new("name", "The name, such as CreateInvoice or Invoice.Create. A part of a name works too")], (a, c) => Task.Run(() => { report($"looks for {a["name"].Trim()} in the map"); return map.Find(a["name"]); }, c)),
+            new("code_map", "Shows the classes and methods in a folder or file, with their lines, without reading the code itself. Good to get to know a large project: begin without a path and go deeper.",
+                [new("path", "Optional folder or file", Required: false)], (a, c) => Task.Run(() => { report($"looks at the map{(a.Optional("path") is { } p ? $" of {p.Trim()}" : "")}"); return map.Show(a.Optional("path")); }, c)),
+        ],
         new("search", "Searches the contents of the files in the project with a regular expression. Returns the matching lines with file name and line number.",
             [new("pattern", "The regular expression (.NET syntax, ignores case)"), new("files", "Optional filter such as src/**/*.cs", Required: false)], (a, c) => Task.Run(() => Search(a, c), c)),
         new("read_file", "Reads a file. Every line starts with its number and a bar, which are not part of the file.",

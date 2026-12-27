@@ -52,6 +52,7 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
             [
                 Choice(nameof(Options.ParallelTasks), "Tasks at the same time", ("1", ""), ("2", ""), ("3", ""), ("4", "")) with { AsList = true },
                 Choice(nameof(Options.Questions), "When in doubt", ("ask", ""), ("auto", "")),
+                Switch(nameof(Options.CodeMap), "Map of the code"),
                 Switch(nameof(Options.SelfCheck), "Check own work at the end"),
                 Number(nameof(Options.MaxSteps), "Most steps per task", 5, 1000),
             ]),

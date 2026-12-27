@@ -11,6 +11,7 @@ A check of the whole project. **Please update: 0.1.0 has holes in what runs with
 ### Added
 - Every file has one owner at a time: tasks that share a file take turns, and the same work is not started twice.
 - The steps of a plan are fixed. A worker can add one, or skip one with a reason, but not quietly drop them.
+- **A map of the code** for large projects. The agents find classes, methods and who uses them without reading whole files, and so can you with `/map`. It keeps itself up to date, and can be turned off.
 - `!command` runs in the background, and `Esc` stops it.
 - `aic --resume <name>` goes on with a certain conversation.
 
@@ -27,6 +28,7 @@ A check of the whole project. **Please update: 0.1.0 has holes in what runs with
 - A file that holds marks such as `<think>`, or an example of a tool call, was damaged or misunderstood.
 - A model or context that does not load no longer ends aic: it goes back to the settings that worked.
 - Settings changed in Notepad or by another aic are no longer overwritten, and `null` in `options.json` does no harm.
+- Code in a folder named `packages` was skipped, although many projects keep everything there. Copies made with `git worktree` are now skipped instead.
 - Downloads go on after a broken connection, and work with a folder on another PC.
 - Pasting a long text, and signs such as ✅, no longer upset the screen.
 - A slow website or a locked file no longer fails a task.

@@ -46,6 +46,8 @@ sealed class Options
     public double Temperature { get; set; }
     [About("Lets every worker compare its finished files with your request and your wishes before it may stop. Takes a little longer and catches many mistakes.")]
     public bool SelfCheck { get; set; } = true;
+    [About("Keeps a map of the code: which classes, methods and functions there are, on which lines, and who uses them. The agents look things up in it instead of reading whole files. It keeps itself up to date, costs no tokens, and turns itself off in a project whose language it cannot read.")]
+    public bool CodeMap { get; set; } = true;
     [About("The most steps (replies with tool calls) a worker may take for one task.")]
     public int MaxSteps { get; set; } = 80;
     [About("Seconds before a command is stopped, unless the worker asks for more.")]

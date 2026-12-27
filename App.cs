@@ -19,6 +19,7 @@ sealed class App : IDisposable
     readonly LongTermMemory _memory;
     readonly StyleGuide _style;
     readonly Git _git;
+    readonly CodeMap _map;
     readonly Permissions _permissions;
     readonly Models _models;
     readonly Downloads _downloads;
@@ -42,6 +43,7 @@ sealed class App : IDisposable
         _memory = new LongTermMemory(_workspace);
         _style = new StyleGuide(_workspace);
         _git = new Git(_workspace);
+        _map = new CodeMap(_workspace, options);
         _models = new Models(options);
         _downloads = new Downloads(options) { OnChange = DownloadChanged };
         _downloads.FindUnfinished();
@@ -114,7 +116,7 @@ sealed class App : IDisposable
     }
 
     // Tasks of the team before stay, so that they can still be undone and committed.
-    Team NewTeam(Team? before) => new(_engine!, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers, before);
+    Team NewTeam(Team? before) => new(_engine!, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers, _map, before);
 
     /// <summary>The team, for what needs one. Without a model there is none.</summary>
     Team Working => _team ?? throw new InvalidOperationException("There is no model loaded. Choose one with /model, or change /settings.");
@@ -150,6 +152,8 @@ sealed class App : IDisposable
         // In the fixed layout the header already says all this.
         if (!_screen.Fixed) _screen.PrintPainted([.. Welcome(), "", Keys], Color.Accent);
         if (_options.Problem != "") Say(_options.Problem, Color.Warning);
+        // Made ready while the model loads. It says so when it is of no use in this project.
+        if (_map.IsOn) InBackground(() => { if (!_map.Works) Say(_map.Problem, Color.Dim); return Task.CompletedTask; });
         await ConnectServers();
         if (_models.All().Count == 0 && !await FirstModel()) return 0;
         // A setting that does not work must not close the door to the settings.
@@ -476,6 +480,7 @@ sealed class App : IDisposable
             new("undo", "[task]", "Put back the files that a task changed", r => Done(() => Swap(Chosen(r), true)), TaskIds),
             new("redo", "[task]", "Take back an undo", r => Done(() => Swap(Chosen(r), false)), TaskIds),
             new("stats", "", "This PC: processor, memory, graphics card and disk", _ => Done(() => { if (_stats?.Meters.Count > 0) _screen.PrintPainted([.. _stats.Describe()], Color.Accent); else Say("The meters are off. Turn them on in /settings, tab Look.", Color.Dim); })),
+            new("map", "[name, folder or save]", "The map of your code: what is where, and who uses it", r => Done(() => InBackground(() => ShowMap(r)))),
             new("diff", "[file]", "What changed since the last commit", async r => ShowDiff(await _git.Look("diff", r == "" ? null : r.TrimStart('@')))),
             new("commit", "[message]", "Commit the files of the work; without a message the AI writes one", r => Done(() => InBackground(() => Commit(r, false)))),
             new("changelog", "[on, off, dated or release 1.2.0]", "Always write changes to CHANGELOG.md", r => r == "" ? OpenSettings("Git & docs", "Documents") : Done(() => SetChangelog(r)), () => new[] { "on", "off", "dated", "release" }.Select(l => new Suggestion(l, l))),
@@ -585,6 +590,27 @@ sealed class App : IDisposable
         return false;
     }
 
+
+    Task ShowMap(string wanted)
+    {
+        if (!_map.IsOn) { Say("The map is off. Turn it on in /settings, tab Agents.", Color.Dim); return Task.CompletedTask; }
+        var clock = Stopwatch.StartNew();
+        var read = _map.Refresh();
+        var (files, symbols) = _map.Count;
+        var state = $"{files} files with {symbols} classes, methods and functions{(read > 0 ? $"; {read} were new or changed, read in {clock.Elapsed.TotalSeconds:F1} s" : ", up to date")}{(_map.NotRead == "" ? "" : $". Not in it: {_map.NotRead}")}";
+        if (_map.Problem != "") { Say(_map.Problem, Color.Warning); return Task.CompletedTask; }
+        if (wanted == "save")
+        {
+            _workspace.WriteData("codemap.md", $"# Map of the code\n\n{state}. Made on {DateTime.Now:yyyy-MM-dd HH:mm} with /map save. aic itself does not need this file: its own map is always up to date.\n\n## Used the most\n\n{_map.Core(60)}\n\n## Everything\n\n{_map.Show(null, 2_000_000)}\n");
+            Say($"Written to .aicoding/codemap.md: {state}.", Color.Dim);
+            return Task.CompletedTask;
+        }
+        var path = Path.Combine(_workspace.Root, wanted);
+        var text = wanted == "" ? $"{(_map.Core(15) is { Length: > 0 } core ? $"Used the most:\n{core}\n\n" : "")}{_map.Show(null, 5000)}" : File.Exists(path) || Directory.Exists(path) ? _map.Show(wanted) : _map.Find(wanted);
+        _screen.PrintBox(wanted == "" ? "map" : $"map · {wanted}", text, Color.Accent);
+        Say(state, Color.Dim);
+        return Task.CompletedTask;
+    }
 
     void ShowDiff(string diff)
     {

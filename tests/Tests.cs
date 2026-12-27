@@ -272,7 +272,7 @@ public sealed class Tests : IDisposable
 
     // ---- Checks after a change, and MCP ----
 
-    Toolbox Box(FileSession files) => new(files, new Permissions(new Options(), (_, _) => Task.FromResult(Answer.Yes)), new Options(), new Library(files.Workspace), new LongTermMemory(files.Workspace), new StyleGuide(files.Workspace, withUser: false), new Git(files.Workspace), new Changelog(files.Workspace, new Options()), null, "t", _ => { });
+    Toolbox Box(FileSession files) => new(files, new Permissions(new Options(), (_, _) => Task.FromResult(Answer.Yes)), new Options(), new Library(files.Workspace), new LongTermMemory(files.Workspace), new StyleGuide(files.Workspace, withUser: false), new Git(files.Workspace), new Changelog(files.Workspace, new Options()), new CodeMap(files.Workspace, new Options()), null, "t", _ => { });
 
     [Theory]
     [InlineData("a.py", "def f(:\n  pass", "x = 1")]
@@ -1010,7 +1010,7 @@ public sealed class Tests : IDisposable
         var (options, workspace) = (new Options { SessionFolder = Path.Combine(_root, "store") }, new Workspace(_root));
         var (screen, git) = (new AiCoding.Ui.Screen(false), new Git(workspace));
         using var team = new Team(engine, options, workspace, new Library(workspace), new LongTermMemory(workspace, false), new StyleGuide(workspace, false), git,
-            new Permissions(options, (_, _) => Task.FromResult(Answer.Yes)), new SessionStore(workspace, options).Start(), screen, []);
+            new Permissions(options, (_, _) => Task.FromResult(Answer.Yes)), new SessionStore(workspace, options).Start(), screen, [], new CodeMap(workspace, options));
         var start = typeof(Team).GetMethod("StartTask", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var screenLock = (Lock)typeof(AiCoding.Ui.Screen).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(screen)!;
         var stop = false;
@@ -1030,5 +1030,101 @@ public sealed class Tests : IDisposable
         Volatile.Write(ref stop, true);
         Assert.True(await Task.WhenAny(drawing, Task.Delay(5000)) == drawing, "The screen hangs.");
         Assert.All(team.Tasks, t => Assert.Equal(State.Failed, t.State));
+    }
+
+    // ---- The map of the code ----
+
+    static string Outline(string extension, string code) => string.Join(" | ", CodeReader.Read(code, extension).Select(s => $"{(s.Parent == "" ? "" : s.Parent + ".")}{s.Name}:{s.Kind}:{s.Line}-{s.LastLine}"));
+
+    [Fact]
+    public void Map_reads_csharp()
+    {
+        const string code = "namespace A;\n\n/// <summary>Keeps { invoices. More.</summary>\n[Serializable]\npublic sealed class Store(int size) : IStore\n{\n    const string Text = \"class Fake { void No() {} }\";\n    readonly List<int> _items = [];\n    public int Count => _items.Count;\n    public string Name { get; set; } = \"\";\n\n    public Store() : this(1) { }\n\n    // Adds one.\n    public async Task<(int, string)> Add<T>(\n        T item, int amount)\n    {\n        if (amount > 0) { Other(); }\n        return (1, @\"a\"\" { b\");\n    }\n\n    enum Kind { One, Two }\n}\n\npublic record Point(int X, int Y);\n";
+        Assert.Equal("Store:class:5-23 | Store.Text:constant:7-7 | Store._items:field:8-8 | Store.Count:property:9-9 | Store.Name:property:10-10 | Store.Store:method:12-12 | Store.Add:method:15-20 | Store.Kind:enum:22-22 | Point:record:25-25", Outline(".cs", code));
+        var add = CodeReader.Read(code, ".cs").Single(s => s.Name == "Add");
+        Assert.Equal(("public async Task<(int, string)> Add<T>( T item, int amount)", "Adds one."), (add.Signature, add.About));
+        Assert.Equal("Keeps { invoices.", CodeReader.Read(code, ".cs")[0].About);
+    }
+
+    [Theory]
+    [InlineData(".php", "<?php\nfinal class A extends B\n{\n    /** Saves. */\n    public static function save(int $id): void\n    {\n        $f = function () { return '}'; };\n    }\n}\nfunction help() { }\n", "A:class:2-9 | A.save:function:5-8 | help:function:10-10")]
+    [InlineData(".ts", "export interface User { id: number }\nexport class Api<T> {\n  private url = `x${1}{`;\n  async load(id: string): Promise<T> {\n    if (id) { go(); }\n  }\n  save = (a: T) => { };\n}\nexport const make = async (a: number) => {\n  return a;\n};\nfunction plain() { }\ntype Id = string;\n", "User:interface:1-1 | Api:class:2-8 | Api.load:method:4-6 | Api.save:method:7-7 | make:function:9-11 | plain:function:12-12 | Id:type:13-13")]
+    [InlineData(".py", "class A(B):\n    \"\"\"Keeps: things.\"\"\"\n    def one(\n        self, x: int = 1,\n    ) -> int:\n        def inner(): pass\n        return 1\n\n    async def two(self): ...\n\ndef three():\n    # class No:\n    return 'def x():'\n", "A:class:1-9 | A.one:method:3-7 | A.two:method:9-9 | three:function:11-13")]
+    [InlineData(".ts", "class A {\n  get(id: string) { return 1; }\n  delete(id: string) { }\n}\n", "A:class:1-4 | A.get:method:2-2 | A.delete:method:3-3")]
+    [InlineData(".go", "type Store struct {\n\tn int\n}\n\nfunc (s *Store) Add(n int) {\n}\n\nfunc main() {}\n", "Store:struct:1-3 | Store.Add:function:5-6 | main:function:8-8")]
+    [InlineData(".rs", "pub struct A<'a> { x: &'a str }\nimpl A<'_> {\n    pub fn new() -> Self { A { x: \"}\" } }\n}\n", "A:struct:1-1 | A:type:2-4 | A.new:function:3-3")]
+    [InlineData(".ps1", "<# function No {} #>\nfunction Get-Thing {\n    param($A)\n}\n", "Get-Thing:function:2-4")]
+    [InlineData(".sql", "CREATE TABLE IF NOT EXISTS `orders` (\n  id INT\n);\n", "orders:table:1-3")]
+    [InlineData(".sp", "enum struct Player\n{\n    int id;\n    void Reset() { this.id = 0; }\n}\n\npublic void OnPluginStart()\n{\n    RegConsoleCmd(\"sm_x\", Command_X);\n}\n\npublic Action:Old(client, args)\n{\n}\nstock bool IsOk(int c) {\n    return true;\n}\nnative int GetIt(int a);\n", "Player:struct:1-5 | Player.Reset:method:4-4 | OnPluginStart:function:7-10 | Old:function:12-14 | IsOk:function:15-17 | GetIt:function:18-18")]
+    [InlineData(".cpp", "namespace app {\nclass Store : public Base\n{\npublic:\n    Store();\n    virtual const char *Name(int a) const = 0;\n};\n}\nint Store::Count(int a)\n{\n    if (a) { go(a); }\n    return 1;\n}\n", "app:type:1-8 | app.Store:class:2-7 | Store.Store:method:5-5 | Store.Name:method:6-6 | Store::Count:function:9-13")]
+    [InlineData(".java", "public class A {\n    private int n;\n    public A(int n) { this.n = n; }\n    @Override\n    public String toString() { return \"\"; }\n}\n", "A:class:1-6 | A.n:field:2-2 | A.A:method:3-3 | A.toString:method:5-5")]
+    public void Map_reads_other_languages(string extension, string code, string outline) => Assert.Equal(outline, Outline(extension, code));
+
+    [Fact]
+    public void Map_answers_questions_and_keeps_itself_up_to_date()
+    {
+        var workspace = new Workspace(_root);
+        var map = new CodeMap(workspace, new Options());
+        void Put(string name, string text) { var path = Path.Combine(_root, name); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text); }
+        Put("src/Invoice.cs", "/// <summary>A bill.</summary>\nclass Invoice\n{\n    public void Send(string to) { }\n}\n");
+        Put("src/Mail.cs", "class Mail\n{\n    void Send() { }\n    void Go() { new Invoice().Send(\"x\"); }\n}\n");
+        var answer = map.Find("Invoice.Send");
+        Assert.Contains("src/Invoice.cs:4  [Invoice] public void Send(string to)", answer);
+        Assert.DoesNotContain("Mail.cs:3", answer.Split("Used ")[0]);
+        Assert.Contains("src/Mail.cs:4", answer);
+        Assert.Contains("A bill.", map.Find("invoice"));
+        Assert.Contains("come close", map.Find("Invoi"));
+        Assert.Contains("no class", map.Find("Nowhere"));
+        Assert.Contains("class Mail  :1-5", map.Show("src"));
+        Put("src/Invoice.cs", "class Bill\n{\n    // longer than it was before, so it is seen at once\n    void Pay() { }\n}\n");
+        Assert.Contains("Bill", map.Find("Bill.Pay"));
+        Assert.Contains("no class", map.Find("Invoice.Send").Replace("src/Mail.cs:3", "no class"));
+        File.Delete(Path.Combine(_root, "src", "Invoice.cs"));
+        Assert.Contains("no class", map.Find("Bill"));
+        Assert.Throws<ToolException>(() => map.Show("../elsewhere"));
+    }
+
+    [Fact]
+    public void Map_says_when_it_cannot_read_a_project()
+    {
+        var map = new CodeMap(new Workspace(_root), new Options());
+        Assert.True(map.Works);                                                        // still empty: whatever comes may be readable
+        File.WriteAllText(Path.Combine(_root, "a.rb"), "class A\nend\n");
+        Assert.False(map.Works);
+        Assert.Contains("Ruby (1 files)", map.Problem);
+        File.WriteAllText(Path.Combine(_root, "b.cs"), "class B { }\n");
+        Assert.True(map.Works);
+        Assert.Contains("Ruby", map.Find("Missing"));
+        for (var i = 0; i < 6; i++) File.WriteAllText(Path.Combine(_root, $"odd{i}.js"), string.Concat(Enumerable.Repeat("odd stuff\n", 400)));
+        Assert.False(map.Works);
+        Assert.False(new CodeMap(new Workspace(_root), new Options { CodeMap = false }).Works);
+    }
+
+    [Fact]
+    public void Own_packages_count_and_copies_do_not()
+    {
+        void Put(string name, string text) { var path = Path.Combine(_root, name); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text); }
+        Put("packages/core/a.ts", "x"); Put("old/packages/Lib.1.0/Lib.1.0.nupkg", "x"); Put("old/packages/Lib.1.0/b.cs", "x");
+        Put("copy/.git", "gitdir: C:/x/.git/worktrees/copy"); Put("copy/c.cs", "x"); Put("module/.git", "gitdir: ../.git/modules/module"); Put("module/d.cs", "x");
+        var workspace = new Workspace(_root);
+        Assert.Equal(["module/.git", "module/d.cs", "packages/core/a.ts"], workspace.Files().Select(workspace.Relative).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(".cpp", "a a a a a (")]
+    [InlineData(".cpp", "int f(int a) ")]
+    [InlineData(".css", "a b c ")]
+    [InlineData(".sp", "public x(")]
+    [InlineData(".cs", "public a<b<c ")]
+    [InlineData(".ts", "const a : (")]
+    [InlineData(".cs", "class A { ")]
+    public void Map_is_never_stuck_on_strange_files(string extension, string piece)
+    {
+        foreach (var text in new[] { string.Concat(Enumerable.Repeat(piece, 100_000 / piece.Length)), string.Concat(Enumerable.Repeat(piece + "\n", 100_000 / piece.Length)) })
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try { CodeReader.Read(text, extension); } catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { }
+            Assert.True(clock.ElapsedMilliseconds < 5000, $"{clock.ElapsedMilliseconds} ms");
+        }
     }
 }

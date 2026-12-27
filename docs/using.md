@@ -28,6 +28,18 @@ not started twice.
 Workers make numbered steps before they start, and you see them being ticked off. The steps stay as they are: a worker can add one at the end,
 or skip one with a reason, but not quietly rewrite or drop them.
 
+## Large projects
+
+aic keeps a map of your code: which classes, methods and functions there are, on which lines, and who uses them. The agents look things
+up in it (`find_code`, `code_map`) instead of reading whole files, which leaves more room for the work itself. The map is made by aic and not
+by the model, costs no tokens, and only reads again what changed.
+
+- `/map` shows what the project leans on the most, `/map CreateInvoice` where something is made and used, and `/map src/api` one folder.
+- `/map save` writes everything to `.aicoding\codemap.md`, for yourself or another tool.
+- It reads C#, PHP, JavaScript, TypeScript, Vue, Svelte, CSS, SCSS, SQL, Python, Java, Kotlin, Go, Rust, C, C++, PowerShell and SourcePawn. In a project
+  in another language aic says so, and the agents search as usual.
+- It recognises declarations without compiling, so it can miss something unusual. Turn it off with *Map of the code* in `/settings`.
+
 ## Commands
 
 | | |

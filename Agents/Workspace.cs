@@ -12,7 +12,7 @@ sealed class Workspace(string root)
 {
     public string Root { get; } = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
 
-    static readonly HashSet<string> Skipped = new(StringComparer.OrdinalIgnoreCase) { ".git", ".vs", ".idea", ".svn", ".aicoding", "node_modules", "bin", "obj", "vendor", "packages", "dist", "__pycache__", ".venv", "venv", ".next", ".nuget", "TestResults" };
+    static readonly HashSet<string> Skipped = new(StringComparer.OrdinalIgnoreCase) { ".git", ".vs", ".idea", ".svn", ".aicoding", "node_modules", "bin", "obj", "vendor", "dist", "__pycache__", ".venv", "venv", ".next", ".nuget", "TestResults" };
 
     public string DataFolder => Path.Combine(Root, ".aicoding");
 
@@ -47,7 +47,10 @@ sealed class Workspace(string root)
     public string Relative(string full) => Path.GetRelativePath(Root, full).Replace('\\', '/');
 
     /// <summary>All files that matter, without build output and packages.</summary>
-    public IEnumerable<string> Files(string? glob = null)
+    public IEnumerable<string> Files(string? glob = null) => Infos(glob).Select(f => f.FullName);
+
+    /// <summary>The same, with size and time, which come along for free.</summary>
+    public IEnumerable<FileInfo> Infos(string? glob = null)
     {
         var filter = string.IsNullOrWhiteSpace(glob) || glob is "." or "*" or "**" or "**/*" ? null : GlobToRegex(glob);
         var folders = new Stack<string>([Root]);
@@ -58,10 +61,26 @@ sealed class Workspace(string root)
             catch (Exception e) when (e is UnauthorizedAccessException or IOException) { continue; }
             // Links are not followed, as they may lead out of the project. Files that OneDrive keeps online are no links.
             var inside = found.Where(f => !f.Attributes.HasFlag(FileAttributes.ReparsePoint) || f is FileInfo && f.LinkTarget == null).ToList();
-            foreach (var file in inside.Where(f => f is FileInfo).Select(f => f.FullName).Order(StringComparer.OrdinalIgnoreCase))
-                if (filter == null || filter.IsMatch(Relative(file))) yield return file;
-            foreach (var next in inside.Where(f => f is DirectoryInfo && !Skipped.Contains(f.Name)).Select(f => f.FullName).OrderDescending(StringComparer.OrdinalIgnoreCase)) folders.Push(next);
+            // Another copy of the same project, made with "git worktree".
+            if (folder != Root && inside.OfType<FileInfo>().FirstOrDefault(f => f.Name == ".git") is { } link && IsWorktree(link)) continue;
+            foreach (var file in inside.OfType<FileInfo>().OrderBy(f => f.FullName, StringComparer.OrdinalIgnoreCase))
+                if (filter == null || filter.IsMatch(Relative(file.FullName))) yield return file;
+            foreach (var next in inside.Where(f => f is DirectoryInfo && !Skipped.Contains(f.Name) && !IsNuGet(f)).Select(f => f.FullName).OrderDescending(StringComparer.OrdinalIgnoreCase)) folders.Push(next);
         }
+    }
+
+    static bool IsWorktree(FileInfo link)
+    {
+        try { return link.Length < 2000 && File.ReadAllText(link.FullName).Replace('\\', '/').Contains("/worktrees/"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>Many projects keep their own code in "packages". Only the one that NuGet fills does not matter.</summary>
+    static bool IsNuGet(FileSystemInfo folder)
+    {
+        if (!folder.Name.Equals("packages", StringComparison.OrdinalIgnoreCase)) return false;
+        try { return ((DirectoryInfo)folder).EnumerateDirectories().Take(5).Any(d => d.EnumerateFiles("*.nupkg").Any()); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     internal static Regex GlobToRegex(string glob)

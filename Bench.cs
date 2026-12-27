@@ -159,7 +159,7 @@ static class Bench
         var library = new Library(workspace);
         // Nobody is watching, so only harmless commands and running the program itself are possible.
         var careful = new Options { AllowedCommands = ["dotnet run", "node"], Checks = options.Checks };
-        var box = new Toolbox(new FileSession(workspace), new Permissions(careful, (_, _) => Task.FromResult(Answer.No), canAsk: false), careful, library, new LongTermMemory(workspace, withUser: false), new StyleGuide(workspace, withUser: false), new Git(workspace), new Changelog(workspace, careful), null, challenge.Name, _ => { });
+        var box = new Toolbox(new FileSession(workspace), new Permissions(careful, (_, _) => Task.FromResult(Answer.No), canAsk: false), careful, library, new LongTermMemory(workspace, withUser: false), new StyleGuide(workspace, withUser: false), new Git(workspace), new Changelog(workspace, careful), new CodeMap(workspace, careful), null, challenge.Name, _ => { });
         var role = library.Find("roles", "coder")?.Text ?? "You are a programmer.";
         var activity = new Agents.Activity();
         var checkedItself = false;
