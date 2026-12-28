@@ -4,6 +4,7 @@ using System.Text.Json;
 using AiCoding.Agents;
 using AiCoding.Engine;
 using AiCoding.Memory;
+using AiCoding.Online;
 using AiCoding.Ui;
 
 namespace AiCoding;
@@ -11,10 +12,18 @@ namespace AiCoding;
 /// <summary>Compares models on this PC: small programming tasks, all four at the same time, judged by running the result.</summary>
 static class Bench
 {
-    public record Result(int Passed, int Of, double Seconds, double Speed, double VramGb, int Context, bool Thinking)
+    /// <param name="Steps">Steps of all tasks together: fewer for the same result is better.</param>
+    /// <param name="Malformed">Calls that were written wrongly.</param>
+    /// <param name="Announced">Times it said what it would do without doing it.</param>
+    public record Result(int Passed, int Of, double Seconds, double Speed, double VramGb, int Context, bool Thinking, int Steps = 0, int Malformed = 0, int Announced = 0)
     {
-        public string Describe() => $"{Passed}/{Of} tasks in {Seconds:F0} s, {VramGb:F1} GB with {Context / 1024}k";
+        public string Describe() => $"{Passed}/{Of} tasks in {Seconds:F0} s, {(VramGb > 0 ? $"{VramGb:F1} GB" : "online")} with {Context / 1024}k";
+        /// <summary>How it went, beside whether it passed. Empty for a result from before this was counted.</summary>
+        public string HowItWent() => Steps == 0 ? "" : $"{Steps} steps, {Malformed} wrong calls, {Announced} only announced";
     }
+
+    /// <summary>Every run that was made, to compare one version of aic with the next.</summary>
+    static string HistoryFile => Path.Combine(Options.UserFolder, "bench-history.jsonl");
 
     static string ResultsFile => Path.Combine(Options.UserFolder, "bench-results.json");
     public static Dictionary<string, Result> Results()
@@ -110,64 +119,189 @@ static class Bench
                 var ok = text == "Name,Amount\r\nRent,1200.00\r\n\"Food, \"\"good\"\"\",3.46\r\n\"a\nb\",-1.50" && r.Write([]) == "Name,Amount";
                 if (!ok) { Console.WriteLine(text); Environment.Exit(1); }
                 """ }, "dotnet run"),
+        // The same small change in many places of one file: where exact matching of old text goes wrong most.
+        new("C#: one change in many places", "In Shop.cs every method takes the price as a double. Money must be decimal: change every price, total and discount in Shop.cs from double to decimal, in parameters, return types, fields and local variables, and in the literals. Counts and quantities stay int. Do not change the names or what the methods do.",
+            new()
+            {
+                ["App.csproj"] = Project, ["Program.cs"] = "Console.WriteLine(new Shop().Total());\n",
+                ["Shop.cs"] = """
+                    public sealed class Shop
+                    {
+                        readonly List<(string Name, double Price, int Quantity)> _lines = [];
+                        double _discount = 0.0;
+
+                        public void Add(string name, double price, int quantity = 1) => _lines.Add((name, price, quantity));
+
+                        public void SetDiscount(double percent)
+                        {
+                            if (percent < 0.0 || percent > 100.0) throw new ArgumentOutOfRangeException(nameof(percent));
+                            _discount = percent;
+                        }
+
+                        public double Subtotal()
+                        {
+                            double sum = 0.0;
+                            foreach (var line in _lines) sum += line.Price * line.Quantity;
+                            return sum;
+                        }
+
+                        public double Total()
+                        {
+                            double subtotal = Subtotal();
+                            double off = subtotal * _discount / 100.0;
+                            return Math.Round(subtotal - off, 2);
+                        }
+
+                        public double Cheapest() => _lines.Count == 0 ? 0.0 : _lines.Min(l => l.Price);
+
+                        public int Count() => _lines.Sum(l => l.Quantity);
+                    }
+                    """,
+            },
+            new() { ["Program.cs"] = """
+                var s = new Shop();
+                s.Add("a", 0.1m); s.Add("b", 0.2m, 3); s.SetDiscount(10m);
+                decimal sub = s.Subtotal(), total = s.Total(), cheap = s.Cheapest();
+                int count = s.Count();
+                var ok = sub == 0.7m && total == 0.63m && cheap == 0.1m && count == 4 && !File.ReadAllText("Shop.cs").Contains("double");
+                if (!ok) { Console.WriteLine($"{sub} {total} {cheap} {count}"); Environment.Exit(1); }
+                """ }, "dotnet run"),
+        // A wrong answer from something like an API: the cause is not where the complaint points.
+        new("JavaScript: a wrong value from the API", "The endpoint GET /orders/summary in api.js returns wrong numbers: the total and the average are wrong for some customers, cancelled orders are counted although they must not be, and a customer without orders gets nonsense. handle(request) is the whole API: it takes { method, path, query } and returns { status, body }. Find the causes and repair them. A customer without orders gets count 0, total 0 and average 0. An unknown customer gets status 404. Do not change the shape of the answers.",
+            new() { ["api.js"] = """
+                const orders = [
+                  { customer: 'ann', amount: '120.50', state: 'paid' },
+                  { customer: 'ann', amount: '80', state: 'paid' },
+                  { customer: 'ann', amount: '15', state: 'cancelled' },
+                  { customer: 'bob', amount: '9.99', state: 'paid' },
+                ];
+                const customers = ['ann', 'bob', 'cy'];
+
+                function summary(customer) {
+                  const mine = orders.filter(o => o.customer == customer);
+                  const total = mine.reduce((sum, o) => sum + o.amount, 0);
+                  return { customer, count: mine.length, total, average: total / mine.length };
+                }
+
+                export function handle(request) {
+                  if (request.method !== 'GET') return { status: 405, body: { error: 'method not allowed' } };
+                  if (request.path === '/orders/summary') {
+                    const customer = request.query.customer;
+                    if (!customer) return { status: 400, body: { error: 'customer is required' } };
+                    return { status: 200, body: summary(customer) };
+                  }
+                  return { status: 404, body: { error: 'not found' } };
+                }
+                """, ["package.json"] = "{ \"name\": \"api\", \"type\": \"module\", \"private\": true }\n" },
+            new() { ["judge.mjs"] = """
+                import assert from 'node:assert';
+                import { handle } from './api.js';
+                const get = customer => handle({ method: 'GET', path: '/orders/summary', query: { customer } });
+                assert.deepEqual(get('ann'), { status: 200, body: { customer: 'ann', count: 2, total: 200.5, average: 100.25 } });
+                assert.deepEqual(get('bob').body, { customer: 'bob', count: 1, total: 9.99, average: 9.99 });
+                assert.deepEqual(get('cy'), { status: 200, body: { customer: 'cy', count: 0, total: 0, average: 0 } });
+                assert.equal(get('zed').status, 404);
+                assert.equal(handle({ method: 'GET', path: '/orders/summary', query: {} }).status, 400);
+                assert.equal(handle({ method: 'POST', path: '/orders/summary', query: { customer: 'ann' } }).status, 405);
+                """ }, "node judge.mjs"),
     ];
 
-    public static async Task<int> Compare(Options options, string? names)
+    /// <param name="only">Words from the names of the tasks to do, separated by commas. For a quick look: the result is not kept as that of the model.</param>
+    public static async Task<int> Compare(Options options, string? names, string? only = null)
     {
+        var words = only?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) ?? [];
+        Challenge[] challenges = words.Length == 0 ? Challenges : [.. Challenges.Where(c => words.Any(w => c.Name.Contains(w, StringComparison.OrdinalIgnoreCase)))];
+        if (challenges.Length == 0) throw new ArgumentException($"No task matches. There are: {string.Join("; ", Challenges.Select(c => c.Name))}");
         var models = new Models(options);
-        var chosen = names == null ? models.All() : [.. names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(n => models.Find(n) ?? throw new ArgumentException($"No model matches \"{n}\"."))];
+        string[] chosen = names == null ? [.. models.All().Select(m => m.Name)] : [.. names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(n => Catalog.IsOnline(n) ? n : models.Find(n)?.Name ?? throw new ArgumentException($"No model matches \"{n}\"."))];
         var results = Results();
         // Not the result of the model itself, which the list of models shows.
-        string Key(ModelFile file) => options.InNormalMemory == 0 ? file.Name : $"{file.Name}, {options.InNormalMemory}% in normal memory";
+        string Key(string name) => options.InNormalMemory == 0 || Catalog.IsOnline(name) ? name : $"{name}, {options.InNormalMemory}% in normal memory";
         foreach (var file in chosen)
         {
-            Console.WriteLine($"\n{file.Name}");
-            try { results[Key(file)] = await Test(file, options); }
+            Console.WriteLine($"\n{file}");
+            Result result;
+            try { result = Catalog.IsOnline(file) ? await TestOnline(Catalog.Find(file)!, options, challenges) : await Test(models.Find(file)!, options, challenges); }
             catch (Exception e) when (e is not OutOfMemoryException) { Console.WriteLine($"  does not work: {e.Message}"); continue; }
+            if (challenges.Length < Challenges.Length)
+            {
+                Console.WriteLine($"  {result.Describe()}; {result.HowItWent()}");
+                continue;
+            }
+            results[Key(file)] = result;
             Files.WriteSafely(ResultsFile, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine($"  {results[Key(file)].Describe()}, {results[Key(file)].Speed:F0} tokens per second in total");
+            if (results[Key(file)].HowItWent() is { Length: > 0 } how) Console.WriteLine($"  {how}");
+            try { File.AppendAllText(HistoryFile, JsonSerializer.Serialize(new { at = DateTimeOffset.Now, aic = Updater.Version, model = Key(file), result = results[Key(file)] }) + "\n"); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* the result itself is kept */ }
         }
         return 0;
     }
 
-    static async Task<Result> Test(ModelFile file, Options options)
+    static async Task<Result> Test(ModelFile file, Options options, Challenge[] challenges)
     {
         using var engine = new ModelEngine(file, options, Team.LanesFor(options));
         Console.WriteLine($"  {engine.VramGb:F1} GB of graphics memory with {engine.ContextSize / 1024}k of context, on {engine.Device}");
         foreach (var warning in App.Warnings(engine, options)) Console.WriteLine($"  Note: {warning}");
+        return await Test(slot => new LocalSeat(engine, engine[slot]), () => engine.Written, engine.VramGb, engine.ContextSize, options, challenges);
+    }
+
+    /// <summary>The same tasks for an online model. Only these made-up files are sent, and nothing of the user. It stops at the limit of the user.</summary>
+    static async Task<Result> TestOnline(OnlineModel model, Options options, Challenge[] challenges)
+    {
+        var store = Directory.CreateTempSubdirectory("aic-bench-online").FullName;
+        try
+        {
+            var (access, ledger) = (new Access(options, store), new Ledger(options));
+            access.Agree(model.Service);
+            var client = new OnlineClient(options, access, ledger);
+            model = await client.Prepare(model, CancellationToken.None);
+            Console.WriteLine($"  online, with {model.Context / 1024}k of context{(model.Price != null ? $"; it stops at your limit of ${options.SpendingLimit:0.##}" : "")}");
+            var result = await Test(_ => new OnlineSeat(client, model, options), () => ledger.Written, 0, model.Context, options, challenges);
+            if (ledger.Told != "") Console.WriteLine($"  used: {ledger.Told}{(ledger.Spent > 0 ? $", {ledger.Tokens / 1000}k tokens" : "")}");
+            return result;
+        }
+        finally { Directory.Delete(store, true); }
+    }
+
+    /// <param name="seat">Where a task is done, for each of the places at the same time.</param>
+    static async Task<Result> Test(Func<int, Seat> seat, Func<long> written, double vram, int context, Options options, Challenge[] challenges)
+    {
         var root = Path.Combine(Path.GetTempPath(), $"aic-bench-{Guid.NewGuid():N}");
         var clock = Stopwatch.StartNew();
         var free = new SemaphoreSlim(options.ParallelTasks);
-        var lanes = new System.Collections.Concurrent.ConcurrentBag<Lane>(Enumerable.Range(1, options.ParallelTasks).Select(i => engine[i]));
-        var before = engine.Written;
+        var slots = new System.Collections.Concurrent.ConcurrentBag<int>(Enumerable.Range(1, options.ParallelTasks));
+        var before = written();
         try
         {
-            var passed = await Task.WhenAll(Challenges.Select(async (challenge, i) =>
+            var passed = await Task.WhenAll(challenges.Select(async (challenge, i) =>
             {
                 await free.WaitAsync();
-                lanes.TryTake(out var lane);
-                try { return await Solve(challenge, Path.Combine(root, $"{i}"), engine, lane!, options); }
-                finally { await engine.Clear(lane!); lanes.Add(lane!); free.Release(); }
+                slots.TryTake(out var slot);
+                var place = seat(slot);
+                try { return await Solve(challenge, Path.Combine(root, $"{i}"), place, options); }
+                finally { await place.Clear(); slots.Add(slot); free.Release(); }
             }));
-            return new(passed.Count(p => p), passed.Length, clock.Elapsed.TotalSeconds, (engine.Written - before) / clock.Elapsed.TotalSeconds, engine.VramGb, engine.ContextSize, options.ThinkingBudget("coder", null) > 0);
+            return new(passed.Count(p => p.Passed), passed.Length, clock.Elapsed.TotalSeconds, (written() - before) / clock.Elapsed.TotalSeconds, vram, context, options.ThinkingBudget("coder", null) > 0,
+                passed.Sum(p => p.Steps), passed.Sum(p => p.Malformed), passed.Sum(p => p.Announced));
         }
         finally { try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* still in use; temporary anyway */ } }
     }
 
-    static async Task<bool> Solve(Challenge challenge, string folder, ModelEngine engine, Lane lane, Options options)
+    static async Task<(bool Passed, int Steps, int Malformed, int Announced)> Solve(Challenge challenge, string folder, Seat seat, Options options)
     {
         Put(challenge.Files);
         var workspace = new Workspace(folder);
         var library = new Library(workspace);
         // Nobody is watching, so only harmless commands and running the program itself are possible.
-        var careful = new Options { AllowedCommands = ["dotnet run", "node"], Checks = options.Checks };
+        var careful = new Options { AllowedCommands = ["dotnet run", "node", @".\Get-Duplicates.ps1", @"& .\Get-Duplicates.ps1", @"powershell -NoProfile -ExecutionPolicy Bypass -File .\Get-Duplicates.ps1", @"powershell -ExecutionPolicy Bypass -File .\Get-Duplicates.ps1"], Checks = options.Checks };
         var box = new Toolbox(new FileSession(workspace), new Permissions(careful, (_, _) => Task.FromResult(Answer.No), canAsk: false), careful, library, new LongTermMemory(workspace, withUser: false), new StyleGuide(workspace, withUser: false), new Git(workspace), new Changelog(workspace, careful), new CodeMap(workspace, careful), null, challenge.Name, _ => { });
         var role = library.Find("roles", "coder")?.Text ?? "You are a programmer.";
         var activity = new Agents.Activity();
         var checkedItself = false;
-        var agent = new Agent(engine, lane, $"{role}\n\nYou work on Windows, in the folder {folder}.\n\n{string.Join("\n\n", library.PracticesIn(challenge.Request).Select(p => p.Text))}\n\n# The project\n{workspace.Overview()}", [.. box.Reading(), .. box.Working()], activity)
+        var agent = new Agent(seat, $"{role}\n\nYou work on Windows, in the folder {folder}.\n\n{string.Join("\n\n", library.PracticesIn(challenge.Request).Select(p => p.Text))}\n\n# The project\n{workspace.Overview()}", box.For(challenge.Request, true).Tools, activity)
         {
-            Thinking = options.ThinkingBudget("coder", null) > 0, ThinkingBudget = options.ThinkingBudget("coder", null), MaxSteps = options.MaxSteps, Assignment = challenge.Request,
+            Thinking = options.ThinkingBudget("coder", null) > 0, ThinkingBudget = options.ThinkingBudget("coder", null), MaxSteps = options.MaxSteps, Assignment = challenge.Request, CompressAt = seat.IsOnline ? seat.CompressAt(options) : int.MaxValue,
             BeforeFinish = _ => { box.CleanUp(); return !options.SelfCheck || checkedItself || (checkedItself = true) == false ? null
                 : $"Before you finish, check your own work like a strict colleague. The assignment was:\n\n{challenge.Request}\n\nThese are the files as they are now:\n{box.Results()}\nCompare them with the assignment point by point, and follow the code with ordinary and unusual inputs. Repair what is wrong and test again. When all is well, give your final report."; },
         };
@@ -185,9 +319,9 @@ static class Bench
         }
         catch (Exception e) { problem = e is OperationCanceledException ? "took more than 6 minutes" : e.Message; }
         var logs = Directory.CreateDirectory(Path.Combine(Options.UserFolder, "logs", "bench")).FullName;
-        File.WriteAllText(Path.Combine(logs, $"{engine.File.Name} - {string.Concat(challenge.Name.Where(c => char.IsLetterOrDigit(c) || c == ' '))}.txt"), agent.Log + "\n" + problem);
+        File.WriteAllText(Path.Combine(logs, $"{string.Concat(seat.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c)))} - {string.Concat(challenge.Name.Where(c => char.IsLetterOrDigit(c) || c == ' '))}.txt"), agent.Log + "\n" + problem);
         Console.WriteLine($"  {(problem == "" ? "passed" : "FAILED")}  {challenge.Name}, {clock.Elapsed.TotalSeconds:F0} s, {activity.Steps} steps{(problem == "" ? "" : "\n          " + problem.ReplaceLineEndings("\n          "))}");
-        return problem == "";
+        return (problem == "", activity.Steps, agent.Malformed, agent.Announced);
 
         void Put(Dictionary<string, string> files)
         {

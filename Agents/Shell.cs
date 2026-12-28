@@ -98,33 +98,97 @@ static class Shell
         finally { if (takesTurns) Builds.Release(); }
     }
 
-    static async Task<(int, string)> RunNow(string command, string folder, int timeoutSeconds, CancellationToken cancel)
+    /// <summary>The command as a file for PowerShell, that ends with the result of the command.</summary>
+    static string Script(string command)
     {
         var script = Path.Combine(Path.GetTempPath(), $"aic-{Guid.NewGuid():N}.ps1");
-        await File.WriteAllTextAsync(script, $$"""
+        File.WriteAllText(script, $$"""
             $ProgressPreference = 'SilentlyContinue'
             [Console]::OutputEncoding = $OutputEncoding = New-Object System.Text.UTF8Encoding $false
             $global:LASTEXITCODE = 0
             {{command}}
             if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }
             exit $LASTEXITCODE
-            """, new UTF8Encoding(true), cancel);
+            """, new UTF8Encoding(true));
+        return script;
+    }
+
+    /// <summary>How a command is started: without a window, without anybody to answer questions, and with its output for us.</summary>
+    static ProcessStartInfo StartOf(string script, string folder)
+    {
+        var start = new ProcessStartInfo(Program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script])
+        {
+            WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+        };
+        // Build servers would stay behind and be killed with the job, in the middle of somebody else's build.
+        start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
+        start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+        start.Environment["UseSharedCompilation"] = "false";
+        start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        start.Environment["DOTNET_NOLOGO"] = "1";
+        start.Environment["NO_COLOR"] = "1";
+        start.Environment["CI"] = "1";   // tools ask no questions
+        start.Environment["BROWSER"] = "none";   // a website under test opens no browser on the screen of the user
+        return start;
+    }
+
+    /// <summary>The address in what a program printed when it began to wait for visitors, "" when it only says that it waits, and null when it does not.</summary>
+    internal static string? Listens(string output)
+    {
+        var said = Regex.Match(output, @"Now listening on:?\s|\b(Listening|Running|Serving|Server (is )?(running|started|listening)|Development Server)\b[^\n]{0,60}?(https?://|\bport\b)|\bLocal:\s+https?://|Application started\. Press Ctrl\+C|Press (Ctrl\+C|CTRL-C) to (quit|stop|shut)", RegexOptions.IgnoreCase);
+        if (!said.Success) return null;
+        var address = Regex.Match(output[said.Index..], @"https?://[\w.\-\[\]:]+(?::\d+)?", RegexOptions.IgnoreCase);
+        return address.Success ? address.Value.Replace("0.0.0.0", "localhost").Replace("[::]", "localhost").Replace("//+:", "//localhost:").Replace("//*:", "//localhost:").TrimEnd('.', ':') : "";
+    }
+
+    /// <summary>A program that keeps running in the background, such as a website under test. Ends with whoever started it.</summary>
+    public sealed class Server : IDisposable
+    {
+        readonly Job _job = new();
+        readonly Process _process;
+        readonly StringBuilder _output = new();
+        readonly string _script;
+
+        public string Command { get; }
+        public bool HasStopped => _process.HasExited;
+        public string Output { get { lock (_output) return _output.ToString(); } }
+
+        public Server(string command, string folder)
+        {
+            Command = command;
+            _script = Script(command);
+            _process = new Process { StartInfo = StartOf(_script, folder) };
+            void Collect(object _, DataReceivedEventArgs e) { if (e.Data != null) lock (_output) if (_output.Length < 200_000) _output.Append(e.Data).Append('\n'); }
+            _process.OutputDataReceived += Collect;
+            _process.ErrorDataReceived += Collect;
+            try
+            {
+                _process.Start();
+                _job.Add(_process);
+                _process.StandardInput.Close();
+                _process.BeginOutputReadLine();
+                _process.BeginErrorReadLine();
+            }
+            catch { Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            _job.Dispose();
+            try { _process.WaitForExit(2000); } catch (Exception e) when (e is InvalidOperationException or SystemException) { }
+            _process.Dispose();
+            try { File.Delete(_script); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    static async Task<(int, string)> RunNow(string command, string folder, int timeoutSeconds, CancellationToken cancel)
+    {
+        var script = Script(command);
         try
         {
-            var start = new ProcessStartInfo(Program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script])
-            {
-                WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
-            };
-            // Build servers would stay behind and be killed with the job, in the middle of somebody else's build.
-            start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
-            start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-            start.Environment["UseSharedCompilation"] = "false";
-            start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-            start.Environment["DOTNET_NOLOGO"] = "1";
-            start.Environment["NO_COLOR"] = "1";
-            start.Environment["CI"] = "1";   // tools ask no questions
+            var start = StartOf(script, folder);
 
             using var job = new Job();
             using var process = new Process { StartInfo = start };
@@ -150,13 +214,35 @@ static class Shell
             process.EnableRaisingEvents = true;
             process.Exited += (_, _) => exited.TrySetResult();
             if (process.HasExited) exited.TrySetResult();
-            try { await exited.Task.WaitAsync(limit.Token); }
+            try
+            {
+                // A website that was started here would be waited for until the time is up, and nothing could look at it meanwhile.
+                // So when it says that it waits for visitors and is still there a moment later, it is stopped at once.
+                // Tests start a site of their own and end by themselves, so those are left alone.
+                var mayBeServer = !Regex.IsMatch(command, @"\b(test|tests|pytest|vitest|jest|phpunit|build|publish)\b", RegexOptions.IgnoreCase);
+                for (var (quietSince, length) = (0L, -1); !exited.Task.IsCompleted;)
+                {
+                    await Task.WhenAny(exited.Task, Task.Delay(1000, limit.Token));
+                    limit.Token.ThrowIfCancellationRequested();
+                    if (exited.Task.IsCompleted || !mayBeServer) continue;
+                    string so;
+                    lock (output) so = output.ToString();
+                    if (Listens(so) == null) continue;
+                    // It said that it waits, and then said nothing more for a while: that is a server waiting.
+                    if (so.Length != length) (quietSince, length) = (Environment.TickCount64, so.Length);
+                    else if (Environment.TickCount64 - quietSince > 6000)
+                    {
+                        job.Dispose();
+                        return (-1, so + "\n(Stopped: this is a server, and it keeps running, so this command would never end. Start it with start_server instead: that runs it in the background without a window, and then you can look at its pages with read_web_page.)");
+                    }
+                }
+            }
             catch (OperationCanceledException)
             {
                 job.Dispose();
                 cancel.ThrowIfCancellationRequested();
                 if (flooded.IsCancellationRequested) lock (output) return (-1, output + "\n(Stopped, because it kept printing without end. Perhaps it waits for input: nobody can type here, so the input is empty.)");
-                lock (output) return (-1, output + $"\n(Stopped after {timeoutSeconds} seconds. Programs that keep running, like servers, cannot be used here.)");
+                lock (output) return (-1, output + $"\n(Stopped after {timeoutSeconds} seconds. A program that keeps running, like a website or another server, is started with start_server instead.)");
             }
             // Something left in the background may keep the output open. Give the rest of the text a moment, then end it all.
             try { await process.WaitForExitAsync(cancel).WaitAsync(TimeSpan.FromSeconds(2), cancel); } catch (TimeoutException) { }

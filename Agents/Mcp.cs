@@ -109,7 +109,7 @@ sealed class McpConnection : IDisposable
         if (Text(At(tool, "name")) is not { Length: > 0 } real) return;
         var schema = At(tool, "inputSchema");
         var required = (At(schema, "required") as JsonArray)?.Select(Text).ToHashSet() ?? [];
-        var parameters = (At(schema, "properties") as JsonObject ?? []).Select(p => new Parameter(p.Key, Describe(p.Value), TypeOf(p.Value), required.Contains(p.Key)));
+        var parameters = (At(schema, "properties") as JsonObject ?? []).Select(p => new Parameter(p.Key, Describe(p.Value), TypeOf(p.Value), required.Contains(p.Key), Allowed(p.Value)));
         var shown = $"{Safe(Name)}_{Safe(real)}";
         for (var n = 2; _real.ContainsKey(shown); n++) shown = $"{Safe(Name)}_{Safe(real)}{n}";
         _real[shown] = real;
@@ -128,11 +128,14 @@ sealed class McpConnection : IDisposable
         return "string";
     }
 
+    /// <summary>The values that a parameter can have, when the server names them. Only a short list of plain words: the rest the server judges.</summary>
+    internal static string[]? Allowed(JsonNode? schema) =>
+        At(schema, "enum") is JsonArray { Count: > 0 and <= 20 } choices && choices.All(c => c is JsonValue v && v.TryGetValue<string>(out _)) ? [.. choices.Select(Text)] : null;
+
     /// <summary>What the model has to know about a parameter: also what it may be, as the type alone does not say that.</summary>
     internal static string Describe(JsonNode? schema)
     {
         var text = Text(At(schema, "description"));
-        if (At(schema, "enum") is JsonArray choices && choices.Count > 0) text = $"{text.TrimEnd('.', ' ')}. One of: {string.Join(", ", choices.Select(c => c is JsonValue v && v.TryGetValue<string>(out var word) ? word : c?.ToJsonString() ?? "null"))}".TrimStart('.', ' ');
         if (TypeOf(schema) is "object" or "array" && schema is JsonObject o && (o.ContainsKey("items") || o.ContainsKey("properties")))
         {
             var shape = new JsonObject();

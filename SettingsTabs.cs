@@ -26,9 +26,11 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
             [
                 Text(nameof(Options.Model), "Model") with
                 {
-                    AsList = true, Value = () => models.Find(options.Model)?.Name ?? $"{options.Model} (not found)",
+                    AsList = true, Value = () => Online.Catalog.Find(options.Model) is { } online ? $"{online.Name} (online)" : models.Find(options.Model)?.Name ?? $"{options.Model} (not found)",
                     Choices = [.. models.All().Select(m => (m.Name, $"{m.SizeGb:F1} GB{(Bench.Results().TryGetValue(m.Name, out var r) ? "   " + r.Describe() : "")}"))],
                 },
+                Switch(nameof(Options.LoadModelAtStart), "Load it at start"),
+                Choice(nameof(Options.ToolCalls), "Way of calling tools", ("auto", "what did best"), ("own", "as its makers taught it"), ("common", "the way of Qwen")),
                 Text(nameof(Options.ModelFolders), "Folders with models"),
                 Text(nameof(Options.DownloadFolder), "Downloads go to"),
                 Number(nameof(Options.Temperature), "Creativity", 0, 2) with { Mark = () => options.Temperature == 0 ? "  (what the makers advise)" : "" },
@@ -51,13 +53,24 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
         [
             new("Team",
             [
-                Choice(nameof(Options.ParallelTasks), "Tasks at the same time", ("1", ""), ("2", ""), ("3", ""), ("4", "")) with { AsList = true },
+                Choice(nameof(Options.ParallelTasks), "Coding agents at the same time", ("1", ""), ("2", ""), ("3", ""), ("4", "")) with { AsList = true },
                 Choice(nameof(Options.Questions), "When in doubt", ("ask", ""), ("auto", "")),
                 Switch(nameof(Options.CodeMap), "Map of the code"),
                 Switch(nameof(Options.SelfCheck), "Check own work at the end"),
                 Number(nameof(Options.MaxSteps), "Most steps per task", 5, 1000),
             ]),
             new("Thinking", [Choice(nameof(Options.Thinking), "Everybody", Levels) with { AsList = true }, .. library.All("roles").Select(r => r.Name).Prepend("coordinator").Select(Thinking)]),
+        ]),
+        new("Online",
+        [
+            new("Who uses what", [.. options.ModelPerRole.Keys.Select(RoleModel)]),
+            new("Use",
+            [
+                Choice(nameof(Options.OnlineEffort), "How much they think", ("auto", "medium, and more for the roles that think the most"), ("low", "the cheapest"), ("medium", ""), ("high", ""), ("xhigh", ""), ("max", "the most expensive")) with { AsList = true },
+                Number(nameof(Options.SpendingLimit), "Ask at this many dollars", 0, 10000),
+                Text(nameof(Options.OnlineServer), "Your own server"),
+                Text(nameof(Options.KeysFromEnvironment), "Use keys from"),
+            ]),
         ]),
         new("Permissions",
         [
@@ -127,6 +140,16 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
         change();
         options.Save();
         onChange();
+    }
+
+    /// <summary>The model of one role: the one of everybody, or an online one.</summary>
+    Setting RoleModel(string role)
+    {
+        Property(nameof(Options.ModelPerRole));
+        return new(char.ToUpperInvariant(role[0]) + role[1..], $"The model for the {role}. \"same\" is the one that everybody uses. More models, and those of your own server, are in /model, tab Online.",
+            () => Online.Catalog.Find(options.ModelPerRole[role])?.Name ?? options.ModelPerRole[role], v => Save(() => options.ModelPerRole[role] = v),
+            [("same", "the model that everybody uses"), .. Online.Service.All.Where(s => s != Online.Service.ChatGpt).SelectMany(Online.Catalog.Of).Select(m => (m.Key, m.Name)),
+             .. Online.Catalog.IsOnline(options.ModelPerRole[role]) && Online.Catalog.Find(options.ModelPerRole[role]) is { Price: null } own ? ((string, string)[])[(own.Key, own.Name)] : []]) { AsList = true };
     }
 
     Setting Text(string name, string label)

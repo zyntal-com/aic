@@ -1,6 +1,6 @@
 # aic
 
-**A team of AI programmers in your console, running completely on your own graphics card.**
+**A team of AI programmers in your console, running on your own graphics card.**
 
 ![The start of aic](images/start.gif)
 

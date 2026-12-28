@@ -9,6 +9,8 @@ Thank you! aic is young, so every report helps. Above all: does it work on **you
 .\setup.ps1 -NoModel
 dotnet test tests
 dotnet run -c Release -- --demo     # the screen, without a model
+.\build\install-dev.ps1             # put this code in the place of your installed aic, as a developer release
+.\build\install-dev.ps1 -Back       # and go back to the newest release
 ```
 
 - Read [how it works](docs/architecture.md) first.

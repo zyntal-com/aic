@@ -38,7 +38,7 @@ sealed class Options
     public int InNormalMemory { get; set; }
     [About("Warns when a model with its context needs more graphics memory than this, in GB.")]
     public double MaxVramGb { get; set; } = 12;
-    [About("How many tasks work at the same time, 1 to 4. More tasks than this wait their turn.")]
+    [About("How many coding agents work at the same time, 1 to 4. More tasks than this wait their turn. Also with /agents.")]
     public int ParallelTasks { get; set; } = 4;
     [About("How much the workers think before they act. auto: decided for every task, by how difficult it is. off, minimum, medium, max: always that much. More thinking can help with difficult work and is much slower. MiniCPM5 did better with off in our tests.")]
     public string Thinking { get; set; } = "off";
@@ -90,6 +90,20 @@ sealed class Options
     public string Output { get; set; } = "normal";
     [About("Where the conversations and what you typed are kept, per project folder. Counts after a restart.")]
     public string SessionFolder { get; set; } = DataFolders.Conversations;
+    [About("Models per role, which go before the model above: the coordinator, and every worker role such as coder or reviewer. \"same\" uses the model above. Otherwise the name of an online model, such as claude:claude-opus-5-6. /model, tab Online, sets them.")]
+    public Dictionary<string, string> ModelPerRole { get; set; } = new() { ["coordinator"] = "same", ["coder"] = "same", ["explorer"] = "same", ["reviewer"] = "same", ["tester"] = "same", ["auditor"] = "same" };
+    [About("How much the online models think: auto (medium, and more for the roles that think the most), low, medium, high, xhigh or max. More costs more. A model that does not know a level takes the nearest one.")]
+    public string OnlineEffort { get; set; } = "auto";
+    [About("What the online models may cost in one conversation, in US dollars. At this limit aic stops and asks. It counts with the prices of our list, so the bill can be a little different. 0: no limit.")]
+    public double SpendingLimit { get; set; } = 2;
+    [About("The address of your own server for models, such as LM Studio (http://localhost:1234/v1), Ollama (http://localhost:11434/v1), llama-server or vLLM. On this PC or on another one of yours.")]
+    public string OnlineServer { get; set; } = "http://localhost:1234/v1";
+    [About("Names of environment variables with a key that aic may use, such as OPENAI_API_KEY. It asks before it adds one. Keys from /login are not here: Windows keeps those.")]
+    public string[] KeysFromEnvironment { get; set; } = [];
+    [About("How a model is asked to call tools. auto: what did best in our tests. own: always in the way its makers taught it. common: always in the way of Qwen, explained to it. Try another one when a model does not use its tools well.")]
+    public string ToolCalls { get; set; } = "auto";
+    [About("On: aic loads the model of the last time when it starts, without asking. Off: it asks first, and you can take the last one, another one, or download a new one.")]
+    public bool LoadModelAtStart { get; set; }
     [About("Goes on with the last conversation in the folder when aic starts.")]
     public bool ResumeAtStart { get; set; }
     [About("New versions of aic. notify: looks once a day and tells you. auto: also installs them, for the next start. off: never looks. /update always works.")]
@@ -195,6 +209,9 @@ sealed class Options
         options.RedFrom = Math.Clamp(options.RedFrom, 30, 98);
         options.CompressAt = Math.Clamp(options.CompressAt, 5, 95);
         options.ContextSize = Math.Max(options.ContextSize, 16384);
+        if (options.OnlineEffort is not ("low" or "medium" or "high" or "xhigh" or "max")) options.OnlineEffort = "auto";
+        options.SpendingLimit = Math.Max(0, options.SpendingLimit);
+        if (options.ToolCalls is not ("own" or "common")) options.ToolCalls = "auto";
         options.MaxSteps = Math.Max(options.MaxSteps, 5);
         options.CommandTimeout = Math.Clamp(options.CommandTimeout, 5, 1800);
         options.Save();

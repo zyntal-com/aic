@@ -20,6 +20,13 @@ sealed class Gguf
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     });
 
+    /// <summary>Whether it is a model file at all, or a part of one. What it says about itself can come in any order, or stand in another part.</summary>
+    public static bool IsGguf(Stream stream)
+    {
+        Span<byte> mark = stackalloc byte[4];
+        return stream.ReadAtLeast(mark, 4, throwOnEndOfStream: false) == 4 && mark.SequenceEqual("GGUF"u8);
+    }
+
     public static Gguf? Read(Stream stream)
     {
         var result = new Gguf();
@@ -109,6 +116,10 @@ sealed class Gguf
         var sliding = List("attention.sliding_window_pattern", layers);
         // Models such as Qwen 3.5 look back over everything in only one of every few layers.
         var interval = (int)Number("full_attention_interval");
+        // gpt-oss looks back only a little in every other layer, and does not say which ones.
+        if (sliding.Length == 0 && window > 0 && Architecture == "gpt-oss") sliding = [.. Enumerable.Range(0, layers).Select(i => i % 2 == 0 ? 1.0 : 0)];
+        // Layers with a memory of a fixed size (Granite 4, Nemotron): each conversation has its own, as whole numbers.
+        var states = Number("ssm.state_size") * Number("ssm.inner_size") * 4 * Agents.Team.LanesFor(options) * kv.Count(k => k == 0);
         var numbers = 0.0;
         for (var i = 0; i < layers; i++)
             if (interval > 1 && (i + 1) % interval != 0) numbers += 0;
@@ -119,7 +130,7 @@ sealed class Gguf
         // Of a model with experts nearly everything is in the experts, and only those move. Otherwise whole layers move, with their context.
         var there = Math.Round(layers * options.InNormalMemory / 100.0) / Math.Max(1, layers);
         var (weights, kept) = HasExperts ? (1 - there * 0.9, 1.0) : (1 - there, 1 - there);
-        return fileSize / gb * weights + numbers * kept * bytes / gb + (interval > 1 ? 0.3 : 0) + 0.5 + Math.Max(0, options.ReadStep - 512) / 512.0 * 0.9;
+        return fileSize / gb * weights + (numbers * bytes + states) * kept / gb + (interval > 1 ? 0.3 : 0) + 0.5 + Math.Max(0, options.ReadStep - 512) / 512.0 * 0.9;
     }
 
     static readonly Lazy<byte[]> Engine = new(() =>

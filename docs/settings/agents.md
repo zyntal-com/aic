@@ -6,11 +6,11 @@ How the team works. `/settings`, tab **Agents**.
 
 ## Team
 
-### Tasks at the same time
+### Coding agents at the same time
 
 `parallelTasks` · 1 to 4 · default: `4`
 
-More tasks than this wait their turn. With a small context fewer work at the same time, so that each has enough room: one with 32k, two with
+How many coding agents work at the same time. `/agents 2` sets it directly, `/agents` shows a list, and the frame around the input shows how many there are. More tasks than this wait their turn. With a small context fewer work at the same time, so that each has enough room: one with 32k, two with
 64k, and four from 96k. They share the graphics card, so four tasks are each slower than one alone. Changing this loads the
 model again.
 

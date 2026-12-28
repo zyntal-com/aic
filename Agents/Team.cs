@@ -45,7 +45,7 @@ sealed class WorkItem(int id, string title, string instructions, Document role, 
 /// </summary>
 sealed partial class Team : IDisposable
 {
-    readonly ModelEngine _engine;
+    readonly Seats _seats;
     readonly Options _options;
     readonly Workspace _workspace;
     readonly Library _library;
@@ -62,7 +62,7 @@ sealed partial class Team : IDisposable
     readonly Agent _coordinator;
     readonly Toolbox _looking;
     readonly List<WorkItem> _tasks = [];
-    readonly Stack<Lane> _freeLanes = [];
+    readonly Stack<int> _freeLanes = [];
     readonly Channel<string> _inbox = Channel.CreateUnbounded<string>();
     readonly CancellationTokenSource _closing = new();
     readonly Task _loop;
@@ -86,14 +86,17 @@ sealed partial class Team : IDisposable
     public bool IsIdle { get { lock (_lock) return Volatile.Read(ref _pending) == 0 && !CoordinatorBusy && _tasks.All(t => t.IsOver && t.Reported); } }
 
     /// <summary>How many tasks can work at the same time. Every one needs room for its instructions, a few files and a summary.</summary>
-    public static int MostAtOnce(Options options, int contextSize) => Math.Clamp((contextSize - 8192) / 20480, 1, options.ParallelTasks);
+    public static int MostAtOnce(Options options, int contextSize) => MostAtOnce(options.ParallelTasks, contextSize);
+
+    /// <summary>How many of the wanted coding agents really work at the same time: each needs room of its own in the context.</summary>
+    public static int MostAtOnce(int wanted, int contextSize) => Math.Clamp((contextSize - 8192) / 20480, 1, Math.Max(1, wanted));
 
     public static int LanesFor(Options options) => options.ParallelTasks + 3;   // also the coordinator, the notes and /btw
 
     /// <param name="earlier">Tasks of before a new conversation or another model. They are over, but can still be undone and committed.</param>
-    public Team(ModelEngine engine, Options options, Workspace workspace, Library library, LongTermMemory memory, StyleGuide style, Git git, Permissions permissions, Session session, Screen screen, List<McpConnection> servers, CodeMap map, Team? earlier = null)
+    public Team(Seats seats, Options options, Workspace workspace, Library library, LongTermMemory memory, StyleGuide style, Git git, Permissions permissions, Session session, Screen screen, List<McpConnection> servers, CodeMap map, Team? earlier = null)
     {
-        (_engine, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers) = (engine, options, workspace, library, memory, style, git, permissions, session, screen, servers);
+        (_seats, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers) = (seats, options, workspace, library, memory, style, git, permissions, session, screen, servers);
         (_changelog, _map) = (new Changelog(workspace, options), map);
         if (earlier != null)
         {
@@ -101,16 +104,18 @@ sealed partial class Team : IDisposable
             foreach (var task in _tasks) task.Reported = true;
             ChangedBefore = earlier.ChangedBefore;
         }
-        for (var i = options.ParallelTasks; i >= 1; i--) _freeLanes.Push(engine[i]);
-        _notes = new NoteTaker(engine, engine[options.ParallelTasks + 1], memory);
+        for (var i = options.ParallelTasks; i >= 1; i--) _freeLanes.Push(i);
+        _notes = new NoteTaker(seats.For("", options.ParallelTasks + 1), memory);
         var looking = _looking = new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, screen, "The coordinator", text => screen.Print("", text, Color.Dim, 1));
-        _coordinator = new Agent(engine, engine[0], CoordinatorInstructions(session.Recall()), [.. looking.Reading(), .. CoordinatorTools(), .. McpTools("The coordinator", "", Color.Dim, onlyLooking: true)], Activity)
+        var leads = seats.For("coordinator", 0);
+        _coordinator = new Agent(leads, CoordinatorInstructions(session.Recall()), [.. looking.Reading(), .. CoordinatorTools(), .. McpTools("The coordinator", "", Color.Dim, onlyLooking: true)], Activity)
         {
-            Thinking = options.ThinkingBudget("coordinator", null) > 0, ThinkingBudget = options.ThinkingBudget("coordinator", null), MaxSteps = 40, Compression = options.Compression, CompressAt = (int)(engine.ContextSize / 100.0 * options.CompressAt),
+            Thinking = options.ThinkingBudget("coordinator", null) > 0, ThinkingBudget = options.ThinkingBudget("coordinator", null), MaxSteps = 40, Compression = options.Compression, CompressAt = (leads.CompressAt(options)),
             // Some models repeat the information that the app puts in front of a message.
             OnText = text => { if (WithoutMarks(text) is var clean && (clean.Trim() != "" || text.Trim() == "")) screen.Print("", clean, Color.Text); },
             BeforeFinish = answer =>
             {
+                if (ReportIsDue(answer) is { } due) return due;
                 // Some models only announce the work, or ask whether they may begin.
                 if (_permissions.Mode == Mode.Plan || _onlyLook || _reminded || Tasks.Length > _tasksBefore || !OnlyAnnounces(answer)) return null;
                 _reminded = true;
@@ -126,7 +131,7 @@ sealed partial class Team : IDisposable
                 return waits;
             },
         };
-        _side = new(() => new SideChat(engine, engine[options.ParallelTasks + 2], options, SideInstructions(),
+        _side = new(() => new SideChat(seats.For("", options.ParallelTasks + 2), options, SideInstructions(),
             say => new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, null, "/btw", say).Reading(), Situation));
         Docker.Prepare();
         _loop = Task.Run(Listen);
@@ -148,14 +153,14 @@ sealed partial class Team : IDisposable
 
         {_library.ProjectRules()}
         # The project: {_workspace.Root}
-        {_workspace.Overview(Math.Clamp(_engine.ContextSize / 2000, 20, 80))}
+        {_workspace.Overview(Math.Clamp(_seats.ContextOf("") / 2000, 20, 80))}
         """;
 
     /// <summary>What was said to the coordinator and what the tasks are doing.</summary>
     string Situation()
     {
         var tasks = string.Join('\n', Tasks.TakeLast(8).Select(t => $"- Task {t.Id}, {t.Title} ({t.Role.Name}): {t.State.ToString().ToLowerInvariant()}{(t.State == State.Running && t.Toolbox?.OpenSteps is { Length: > 0 } open ? $". Still to do: {open.Replace('\n', ' ')}" : "")}{(t.Files.Changed.Any() ? $". Changed: {string.Join(", ", t.Files.Changed.Take(12))}" : "")}"));
-        var said = _session.Recall(Math.Min(8000, _engine.ContextSize / 8));
+        var said = _session.Recall(Math.Min(8000, _seats.ContextOf("") / 8));
         return $"{(tasks == "" ? "No tasks." : tasks)}{(said.Trim() == "" ? "" : $"\n\nThe end of the conversation between the user and the coordinator:\n{said}")}";
     }
 
@@ -188,7 +193,7 @@ sealed partial class Team : IDisposable
             {_memory.Describe()}
             {_library.ProjectRules()}
             # The project: {_workspace.Root}
-            {_workspace.Overview(Math.Clamp(_engine.ContextSize / 1000, 20, 150))}{Core()}
+            {_workspace.Overview(Math.Clamp(_seats.ContextOf("coordinator") / 1000, 20, 150))}{Core()}
             {(earlier == "" ? "" : $"\n# The conversation so far, from before a restart. All tasks in it are over\n{earlier}")}
             """;
     }
@@ -200,8 +205,8 @@ sealed partial class Team : IDisposable
             new("title", "A few words for the status line"),
             new("instructions", "Everything the worker has to know"),
             new("files", "The files it will change or test, separated by commas. Folders and patterns are fine, such as src/api/**. Be exact: no other task can work on them at the same time. Leave it out only for a role that just looks", Required: false),
-            new("role", $"One of: {string.Join(", ", _library.All("roles").Select(r => r.Name))}. The default is coder", Required: false),
-            new("thinking", "How much thought it needs: minimum for a small and clear change, medium for ordinary work, max for tricky logic, a mistake with an unknown cause, or design. The default is medium", Required: false),
+            new("role", "Who does it. The default is coder", Required: false, Choices: [.. _library.All("roles").Select(r => r.Name)]),
+            new("thinking", "How much thought it needs: minimum for a small and clear change, medium for ordinary work, max for tricky logic, a mistake with an unknown cause, or design. The default is medium", Required: false, Choices: ["off", "minimum", "medium", "max"]),
             new("after", "Numbers of tasks that must be finished first, such as 1,2", Required: false),
         ], (a, _) => Task.FromResult(StartTask(a["title"].Trim(), a["instructions"], a.Optional("files") == null ? null : a.Lines("files"), a.Optional("role"), a.Optional("after"), a.Optional("thinking")))),
         new("tell_task", "Tells a running worker something, such as a change of plan.", [new("task", "The number of the task", "integer"), new("message", "What to tell")],
@@ -213,6 +218,7 @@ sealed partial class Team : IDisposable
             _screen.Print("", $"remembered: {a["text"].Trim()}", Color.Memory);
             return Task.FromResult("Remembered.");
         }),
+        new("write_report", "Hands in the report of an audit, after /audit. The program checks it and saves it.", [new("report", "The whole report in Markdown, in the form that was asked for")], (a, _) => Task.FromResult(WriteReport(a["report"]))),
         new("save_plan", "Shows a plan to the user for approval, in plan mode.", [new("title", "A few words"), new("plan", "The complete plan in Markdown")], (a, _) =>
         {
             if (_permissions.Mode != Mode.Plan) throw new ToolException("Plan mode is off, so the user expects the work itself and no plan. Use start_task now.");
@@ -251,6 +257,72 @@ sealed partial class Team : IDisposable
         Follow the form and the language of the earlier messages:
         {(recent == "" ? "(there are none)" : recent)}
         """, $"What was asked: {string.Join("; ", Tasks.Where(t => t.IsOver && !t.Committed).Select(t => t.Title))}\n\nThe change:\n{Shell.Shorten(diff, 24000)}", _closing.Token);
+
+    /// <summary>The audit that is going on, when the user asked for one with /audit.</summary>
+    public Audit? Auditing { get => _auditing; set => (_auditing, _tasksBeforeAudit) = (value, Tasks.Length); }
+    Audit? _auditing;
+    int _tasksBeforeAudit;
+    /// <summary>Told when a report was saved, with the file.</summary>
+    public Action<string>? OnReport { get; set; }
+
+    /// <summary>
+    /// Some models give the report as their answer and forget to hand it in. Asked once more, and when that does not help the
+    /// program takes the answer for the report, so that the work of the auditors is never lost.
+    /// </summary>
+    string? ReportIsDue(string answer)
+    {
+        if (Auditing is not { } audit || Tasks.Any(t => !t.IsOver)) return null;
+        if (!Tasks.Skip(_tasksBeforeAudit).Any(t => t.Role.Name == "auditor"))
+        {
+            // It said that it starts the auditors, and did not. Told once, and then the program starts them itself: by folder, which is
+            // less clever than a division by the model, but an audit that never begins is worth nothing.
+            if (audit.Reminded++ < 1) return "No auditor works yet: you only said so. Call start_task now, with the role auditor, once for every area. Give the files or folders of the area in the instructions.";
+            var areas = audit.Scope != "" ? [audit.Scope] : Audit.Size(_workspace).Areas.Take(Audit.MostAreas).Select(a => a == "." ? "the files in the root of the project, not its folders" : a + "/").ToList();
+            try { foreach (var area in areas) StartTask($"Audit {Shell.Shorten(area, 40)}", $"Audit this area of the project: {area}\nReport as your role says: every finding with its file and line as `path/file.ext:123`, how bad it is (high, medium or low), how sure you are, a concrete situation, and a proposal. Then what you read, and what you did not read and why.", null, "auditor", null, null); }
+            catch (ToolException e)
+            {
+                Auditing = null;
+                _screen.Print("", $"The audit did not start: {e.Message}", Color.Warning);
+                return null;
+            }
+            return $"The auditors are started for you, one for each of: {string.Join(", ", areas)}. Tell the user that in one sentence and stop. Their reports come as messages; then write the report and hand it in with write_report.";
+        }
+        if (answer.Contains("## High", StringComparison.OrdinalIgnoreCase)) audit.LastAnswer = answer;
+        if (!audit.Asked)
+        {
+            audit.Asked = true;
+            return "The report is not handed in yet, so the user has no file. Call write_report now with the whole report, in the form that was asked for.";
+        }
+        answer = audit.LastAnswer ?? answer;
+        audit.SentBack = true;
+        try { WriteReport(answer); } catch (ToolException e) { Auditing = null; _screen.Print("", $"The audit gave no report that could be saved: {e.Message}", Color.Warning); }
+        return null;
+    }
+
+    internal string WriteReport(string report)
+    {
+        if (Auditing is not { } audit) throw new ToolException("There is no audit going on. The user starts one with /audit. Answer in the conversation instead.");
+        if (Tasks.Any(t => !t.IsOver)) throw new ToolException("Tasks are still working. Wait for their reports, and hand in the report after that.");
+        if (Audit.Count(report) is (0, 0, 0) && !report.Contains("## High", StringComparison.OrdinalIgnoreCase)) throw new ToolException("The report has not the form that was asked for: the parts ## High, ## Medium and ## Low, with ### for every finding. Write it again in that form.");
+        var wrong = Audit.WrongPlaces(report, _workspace);
+        if (wrong.Count > 0 && !audit.SentBack)
+        {
+            audit.SentBack = true;
+            throw new ToolException($"Not saved yet. These places are not in the project:\n{string.Join('\n', wrong.Take(30))}\nLook each of them up with read_file or search. Correct the file and line, or leave the finding out when you cannot confirm it. Then call write_report again with the whole report.");
+        }
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(audit.Target)!);
+            File.WriteAllText(audit.Target, audit.Finished(report, _workspace, wrong));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException) { throw new ToolException($"The report could not be saved as {audit.Target}: {e.Message} Tell the user, and give the report in your answer instead."); }
+        Auditing = null;
+        var (high, medium, low) = Audit.Count(report);
+        _session.Log("Audit", $"Saved as {audit.Target}: {high} high, {medium} medium, {low} low.");
+        _screen.PrintBox("audit", $"{high} high, {medium} medium, {low} low{(wrong.Count > 0 ? $", and {wrong.Count} places that could not be checked" : "")}\n{audit.Target}\n/audit open shows it.", Color.Good);
+        OnReport?.Invoke(audit.Target);
+        return $"Saved as {audit.Target}. Tell the user in two or three sentences what to repair first. Do not repeat the report.";
+    }
 
     string StartTask(string title, string instructions, string? files, string? roleName, string? after, string? thinking)
     {
@@ -338,7 +410,7 @@ sealed partial class Team : IDisposable
                     // Also behind an earlier task that still waits, so that nobody is passed over.
                     var first = before.FirstOrDefault(t => !t.IsOver) ?? _tasks.FirstOrDefault(t => t != task && !t.IsOver && (t.State == State.Running || t.Id < task.Id) && t.Meets(task));
                     task.WaitsFor = first?.Id ?? 0;
-                    if (first != null || _tasks.Count(t => t.State == State.Running) >= MostAtOnce(_options, _engine.ContextSize) || !_freeLanes.TryPop(out var lane)) continue;
+                    if (first != null || !HasRoom(task) || !_freeLanes.TryPop(out var lane)) continue;
                     task.State = State.Running;
                     _ = Task.Run(() => Work(task, lane, before));
                 }
@@ -348,9 +420,14 @@ sealed partial class Team : IDisposable
         foreach (var (task, text) in said) _screen.Print(task, text, Color.Error);
     }
 
-    async Task Work(WorkItem task, Lane lane, WorkItem[] before)
+    /// <summary>Whether one more can work. On the graphics card they share the context, and online everybody has a full one.</summary>
+    bool HasRoom(WorkItem task) => _seats.IsOnline(task.Role.Name) || _seats.Engine is { } engine
+        && _tasks.Count(t => t.State == State.Running && !_seats.IsOnline(t.Role.Name)) < MostAtOnce(_options, engine.ContextSize);
+
+    async Task Work(WorkItem task, int lane, WorkItem[] before)
     {
         task.Clock.Start();
+        var seat = _seats.For(task.Role.Name, lane);
         void Report(string text)
         {
             if (text.StartsWith("plan:\n")) _screen.PrintBox($"{task.Id} · plan", text[6..], Color.Task(task.Id), level: 1);
@@ -413,12 +490,14 @@ sealed partial class Team : IDisposable
                 return box.Unchecked.Any(NeedsTest) ? $"You changed {string.Join(", ", box.Unchecked)} and have not run anything since. Build, test or try it now, and repair what is wrong. If that is really impossible here, say why and finish." : null;
             }
             // Who may only look, gets of the servers only what they say changes nothing.
-            List<Tool> tools = [.. box.Reading(), .. task.CanWrite ? box.Working() : [], .. McpTools($"Task {task.Id}", $"{task.Id}", Color.Task(task.Id), onlyLooking: !task.CanWrite)];
+            var (own, hidden) = box.For($"{task.Title}\n{task.Instructions}", task.CanWrite);
+            if (hidden.Count > 0) assignment += $"\n\n(Not needed for this task, so not among your functions: {string.Join(", ", hidden)}. If you turn out to need one, say so in your report.)";
+            List<Tool> tools = [.. own, .. McpTools($"Task {task.Id}", $"{task.Id}", Color.Task(task.Id), onlyLooking: !task.CanWrite)];
             var progress = new Progress();
-            task.Agent = new Agent(_engine, lane, WorkerInstructions(task, practices), tools, task.Activity)
+            task.Agent = new Agent(seat, WorkerInstructions(task, practices), tools, task.Activity)
             {
                 Thinking = task.ThinkingBudget > 0, ThinkingBudget = task.ThinkingBudget, MaxSteps = _options.MaxSteps, Assignment = assignment, AfterStep = step => progress.After(step, box.Plan.Count(p => p.IsOver)),
-                Compression = _options.Compression, CompressAt = (int)(_engine.ContextSize / 100.0 * _options.CompressAt),
+                Compression = _options.Compression, CompressAt = seat.CompressAt(_options),
                 Temperature = float.TryParse(task.Role.Get("temperature"), System.Globalization.CultureInfo.InvariantCulture, out var temperature) ? temperature : null,
                 OnNotice = Report,
                 BeforeFinish = _ => WhatIsLeft(box),
@@ -434,7 +513,7 @@ sealed partial class Team : IDisposable
         {
             if (task.Toolbox != null) CleanUp(task.Toolbox);
             if (task.Agent != null) _session.SaveLog(task.Id, task.Agent.Log);
-            await _engine.Clear(lane);   // gives its context to the others
+            await seat.Clear();   // gives its context to the others
             var changed = task.Files.Changed.ToList();
             _screen.PrintBox($"{task.Id} · {task.State.ToString().ToLowerInvariant()} in {task.Clock.Elapsed:m\\:ss}", $"{task.Title}{(changed.Count > 0 ? $"\nchanged: {string.Join(", ", changed)}" : "")}", task.State == State.Done ? Color.Good : Color.Error);
         }
@@ -478,7 +557,7 @@ sealed partial class Team : IDisposable
         {string.Join("\n\n", practices.Select(p => p.Text + _style.Rules(p.Name)))}
 
         # The project
-        {_workspace.Overview(Math.Clamp(_engine.ContextSize / 1000, 20, 150))}{Core()}
+        {_workspace.Overview(Math.Clamp(_seats.ContextOf(task.Role.Name) / 1000, 20, 150))}{Core()}
         """;
 
     /// <summary>A tested beginning for this task, as long as nothing of it is in the project yet.</summary>

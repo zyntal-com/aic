@@ -29,7 +29,7 @@
 
   <!-- What the program needs beside it. From the source it finds these in the folders above it. -->
   <ItemGroup Condition="'$(ForRelease)' == 'true'">
-    <Content Include="practices\**;roles\**;skills\**;commands\**;styles\**;starters\**;native\vulkan\**;LICENSE;THIRD-PARTY-NOTICES.txt;licenses\**;README.md;uninstall.ps1" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="practices\**;roles\**;skills\**;commands\**;styles\**;starters\**;online-models.json;native\vulkan\**;LICENSE;THIRD-PARTY-NOTICES.txt;licenses\**;README.md;uninstall.ps1" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -92,7 +92,7 @@ sealed class LongTermMemory(Workspace workspace, bool withUser = true)
 }
 
 /// <summary>Quietly picks up lasting preferences from what the user says. Uses its own lane, so nobody waits for it.</summary>
-sealed class NoteTaker(ModelEngine engine, Lane lane, LongTermMemory memory)
+sealed class NoteTaker(Seat seat, LongTermMemory memory)
 {
     readonly SemaphoreSlim _busy = new(1);
 
@@ -105,8 +105,7 @@ sealed class NoteTaker(ModelEngine engine, Lane lane, LongTermMemory memory)
         try
         {
             var known = memory.All;
-            await engine.Clear(lane);
-            engine.Append(lane, [.. engine.Format.System($"""
+            var answer = await seat.Write($"""
                 You take notes for a coding assistant. Read what the user said and find lasting preferences: rules about coding style, naming, tools,
                 languages, libraries or ways of working that also apply to future work. Ignore everything that is only about the current task.
                 Most messages contain no lasting preference. Then the answer is: none
@@ -127,12 +126,11 @@ sealed class NoteTaker(ModelEngine engine, Lane lane, LongTermMemory memory)
                 user | 0 | Use tabs in PHP from now on | In PHP, indent with tabs. | none
                 Example. The user says: Make the header blue and use a grid here.
                 none
-                """, [], false), .. engine.Format.User(said, false)]);
-            var answer = (await engine.Generate(lane, 400, null, cancel, 0.1f, """
+                """, said, 0.1f, """
                 root ::= "none" | line ("\n" line){0,3}
                 line ::= ("user" | "project") " | " [0-9]{1,2} " | " [^|\n]{4,200} " | " [^|\n]{6,250} " | " avoid
                 avoid ::= "none" | "`" [^`|\n]{1,30} "` in ." [a-z]{1,6}
-                """, mayUseReserve: true)).Text;
+                """, cancel);
 
             var learned = new List<string>();
             foreach (Match m in Regex.Matches(answer, @"^(user|project) \| (\d+) \| (.+?) \| (.+?) \| (.+)$", RegexOptions.Multiline))
@@ -149,28 +147,15 @@ sealed class NoteTaker(ModelEngine engine, Lane lane, LongTermMemory memory)
             }
             return learned;
         }
-        finally
-        {
-            await engine.Clear(lane);
-            _busy.Release();
-        }
+        finally { _busy.Release(); }
     }
 
     /// <summary>Writes a short text in the lane of the note taker, outside of all conversations.</summary>
     public async Task<string> Write(string instruction, string input, CancellationToken cancel)
     {
         await _busy.WaitAsync(cancel);
-        try
-        {
-            await engine.Clear(lane);
-            engine.Append(lane, [.. engine.Format.System(instruction, [], false), .. engine.Format.User(input, false)]);
-            return engine.Format.Parse((await engine.Generate(lane, 400, null, cancel, 0.3f, mayUseReserve: true)).Text, false).Visible;
-        }
-        finally
-        {
-            await engine.Clear(lane);
-            _busy.Release();
-        }
+        try { return await seat.Write(instruction, input, 0.3f, null, cancel); }
+        finally { _busy.Release(); }
     }
 
     // Words that make a wish last longer than the task at hand. English and Danish.

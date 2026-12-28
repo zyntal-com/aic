@@ -23,6 +23,9 @@ static partial class Updater
 
     public static string Version { get; } = (typeof(Updater).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0").Split('+')[0];
 
+    /// <summary>Built from the source with build\install-dev.ps1, to try out. Shown with a short mark, so that nobody takes it for a release.</summary>
+    public static bool IsDeveloperVersion { get; } = Version.Contains("-dev.");
+
     /// <summary>The folder with "versions" in it, or null when this copy was not installed with install.ps1.</summary>
     public static string? Installation { get; } = FindInstallation(AppContext.BaseDirectory);
 
