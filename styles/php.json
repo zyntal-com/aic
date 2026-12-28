@@ -8,6 +8,7 @@
     {
       "key": "documentation",
       "label": "PHPDoc",
+      "recommended": "public",
       "choices": [
         {
           "name": "free"
@@ -30,6 +31,7 @@
     {
       "key": "strict",
       "label": "strict_types",
+      "recommended": "always",
       "choices": [
         {
           "name": "free"
@@ -47,6 +49,7 @@
     {
       "key": "quotes",
       "label": "Quotes",
+      "recommended": "single",
       "choices": [
         {
           "name": "free"
@@ -64,6 +67,7 @@
     {
       "key": "braces",
       "label": "Braces of functions and classes",
+      "recommended": "new line",
       "choices": [
         {
           "name": "free"
@@ -84,6 +88,7 @@
     {
       "key": "names",
       "label": "Names of variables and functions",
+      "recommended": "camelCase",
       "choices": [
         {
           "name": "free"
@@ -101,6 +106,7 @@
     {
       "key": "arrays",
       "label": "Arrays",
+      "recommended": "short",
       "choices": [
         {
           "name": "free"
@@ -117,6 +123,7 @@
     {
       "key": "templates",
       "label": "Printing in HTML",
+      "recommended": "<?= ?>",
       "choices": [
         {
           "name": "free"
@@ -134,6 +141,7 @@
     {
       "key": "indent",
       "label": "Indentation",
+      "recommended": "4 spaces",
       "choices": [
         {
           "name": "free"
@@ -164,6 +172,7 @@
     {
       "key": "lineLength",
       "label": "Longest line",
+      "recommended": "120",
       "choices": [
         {
           "name": "free"

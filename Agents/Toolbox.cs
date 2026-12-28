@@ -294,7 +294,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         files.Claim(full);
         await permissions.Demand(who, "edit", Workspace.Relative(full), cancel);
         var isNew = !File.Exists(full);
-        if (!isNew && files.Holds(full, content)) return "Nothing changed: the file already has exactly this content. When it does not do what it should, the content has to become different; look at what the last test said.";
+        if (!isNew && files.Holds(full, content)) return "Nothing changed: the file already has exactly this content, so writing it is done. Do not write it again. Go on with the next step, or give your final report when everything is done. Only when a test says that something is wrong, change that part.";
         // Some models forget to say that it is only for trying, and leave a row of these behind.
         var isScratch = isNew && IsScratch(full);
         if (isNew && CopyOf(content, _started) is { } original) throw new ToolException($"Not written: this is {original} once more under another name, and that one works already. Change {original} with edit_file, one part at a time. The name of the file does not matter, also when your instructions say another one.");

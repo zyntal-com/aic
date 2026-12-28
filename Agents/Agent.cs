@@ -10,6 +10,11 @@ sealed class Circle
     readonly List<string> _recent = [];
     readonly HashSet<string> _changes = [];
 
+    int _empty;
+
+    /// <summary>How often in a row a search found nothing. Small models try one more variant of the same pattern, for ever.</summary>
+    public int Empty(ToolCall call, string result) => _empty = call.Name == "search" && result.StartsWith("Nothing found") ? _empty + 1 : 0;
+
     /// <summary>How often this same call was among the last ones, this one included.</summary>
     public int Add(ToolCall call, string result)
     {
@@ -202,6 +207,11 @@ sealed class Agent(Seat seat, string instructions, IReadOnlyList<Tool> tools, Ac
                 var repeats = circle.Add(call, result);
                 stuck |= repeats >= 6;
                 if (repeats >= 3) result += "\n\n(You already did exactly this, with the same result. Do something different.)";
+                if (circle.Empty(call, result) is >= 4 and var empties)
+                {
+                    result += $"\n\n({empties} searches in a row found nothing. Do not try another variant of this pattern: what you look for is not here. Read the file itself, or go on with something else.)";
+                    stuck |= empties >= 12;
+                }
                 results.Add((call.Name, result));
                 Write($"{call.Name} answered", result);
             }

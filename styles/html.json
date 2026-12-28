@@ -10,6 +10,7 @@
     {
       "key": "inline",
       "label": "Inline style and script",
+      "recommended": "never",
       "choices": [
         {
           "name": "free"
@@ -26,6 +27,7 @@
     {
       "key": "closing",
       "label": "Empty elements",
+      "recommended": "<br>",
       "choices": [
         {
           "name": "free"
@@ -46,6 +48,7 @@
     {
       "key": "sections",
       "label": "Comments per section",
+      "recommended": "yes",
       "choices": [
         {
           "name": "free"
@@ -59,6 +62,7 @@
     {
       "key": "indent",
       "label": "Indentation",
+      "recommended": "2 spaces",
       "choices": [
         {
           "name": "free"

@@ -13,7 +13,8 @@ namespace AiCoding.Memory;
 sealed class StyleGuide(Workspace workspace, bool withUser = true)
 {
     public sealed record Language(string Title, List<string> Extensions, List<Option> Options) { public string Name { get; set; } = ""; }
-    public sealed record Option(string Key, string Label, List<Choice> Choices);
+    /// <param name="Recommended">The name of the choice that is usual for this language. Null when there is none.</param>
+    public sealed record Option(string Key, string Label, List<Choice> Choices, string? Recommended = null);
     public sealed record Choice(string Name, string Rule = "", Rule? Check = null);
 
     /// <param name="Forbid">No new line may look like this.</param>
@@ -83,6 +84,28 @@ sealed class StyleGuide(Workspace workspace, bool withUser = true)
             _read.Remove(file);
             _read.Remove(ProjectFile);
         }
+    }
+
+    public const string Usual = "recommended", Rest = "fill in the rest", Free = "free";
+
+    /// <summary>Sets every choice of a language in one go.</summary>
+    /// <param name="how">Usual: what is recommended for all of them. Rest: only for those that are free now. Free: none at all.</param>
+    public void SetAll(Language language, string how, bool here)
+    {
+        foreach (var option in language.Options)
+        {
+            var free = option.Choices[0].Name;
+            if (how == Free) Set(language, option, free, here);
+            else if (option.Recommended is { } usual && option.Choices.Any(c => c.Name == usual) && (how == Usual || Chosen(language, option).Name == free)) Set(language, option, usual, here);
+        }
+    }
+
+    /// <summary>How the choices of these languages stand, in a few words.</summary>
+    public string Standing(IEnumerable<Language> languages)
+    {
+        var all = languages.SelectMany(l => l.Options.Select(o => (Option: o, Chosen(l, o).Name))).ToList();
+        var chosen = all.Count(o => o.Name != o.Option.Choices[0].Name);
+        return chosen == 0 ? "free" : all.All(o => o.Name == (o.Option.Recommended ?? o.Option.Choices[0].Name)) ? Usual : $"{chosen} of {all.Count} chosen";
     }
 
     /// <summary>The rules for one language, for in the instructions of a worker.</summary>

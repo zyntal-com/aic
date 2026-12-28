@@ -6,6 +6,8 @@ How your code should look, for every language. `/settings`, tab **Style**, or `/
 - **✓** means that aic itself checks every new line, and sends mistakes straight back to the worker. The others are instructions, which a small model
   can overlook.
 - **Save choices for** decides whether a choice counts for *all projects* or only *this project*. The one for this project goes first.
+- **All at once**, on top of every language and of the page, sets everything in one go: *recommended* is what is usual in that language, *fill in the rest* keeps
+  what you chose, and *free* takes it all away. Change single ones afterwards.
 
 These choices are not in `options.json`. You can add your own: see [Making it yours](../customising.md#style).
 
