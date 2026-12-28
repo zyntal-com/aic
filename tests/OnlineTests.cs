@@ -351,6 +351,73 @@ public sealed class OnlineTests : IDisposable
     }
 
     [Fact]
+    public async Task Rules_for_code_go_to_the_coordinator_and_the_workers()
+    {
+        var project = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
+        File.WriteAllText(Path.Combine(project, "A.cs"), "class A;");
+        File.WriteAllText(Path.Combine(project, "AGENTS.md"), "Always say moo.");
+        var options = new Options { Model = "claude:claude-opus-5-6", SessionFolder = Path.Combine(_root, "store"), LearnPreferences = false, SelfCheck = false };
+        var (workspace, access) = (new Workspace(project), new Access(options, _root));
+        access.Agree(Service.Claude);
+        var style = new AiCoding.Memory.StyleGuide(workspace, withUser: false);
+        var csharp = style.All().Single(l => l.Name == "csharp");
+        var option = csharp.Options.First(o => o.Choices.Count(c => c.Rule != "") >= 2);
+        var rules = option.Choices.Where(c => c.Rule != "").Take(2).ToList();
+        style.Set(csharp, option, rules[0].Name, here: true);
+        var screen = new AiCoding.Ui.Screen(false);
+        var git = new Git(workspace);
+        var seats = new Seats(options, null, new OnlineClient(options, access, new Ledger(options)), new Dictionary<string, OnlineModel> { [options.Model] = Model(options.Model) });
+        string Call(string name, object input) => JsonSerializer.Serialize(new { type = "content_block_start", index = 0, content_block = new { type = "tool_use", id = "t1", name, input } });
+        string[] End(string why) => [JsonSerializer.Serialize(new { type = "message_delta", delta = new { stop_reason = why }, usage = new { output_tokens = 5 } }), """{"type":"message_stop"}"""];
+        // The words of this task say nothing about C#. The project does.
+        lock (_asked) { Answer([Call("start_task", new { title = "hello", instructions = "Add a method that says hello.", files = "hello" }), .. End("tool_use")]); for (var i = 0; i < 6; i++) Answer(Talk("claude").Last); }
+        using var team = new Team(seats, options, workspace, new AiCoding.Memory.Library(workspace), new AiCoding.Memory.LongTermMemory(workspace, false), style, git, new Permissions(options, (_, _) => Task.FromResult(AiCoding.Agents.Answer.Yes)),
+            new AiCoding.Memory.SessionStore(workspace, options).Start(), screen, [], new CodeMap(workspace, options));
+        async Task Say(string text)
+        {
+            team.Say(text);
+            await Task.Delay(100);
+            for (var i = 0; i < 200 && !team.IsIdle; i++) await Task.Delay(50);
+            Assert.True(team.IsIdle);
+        }
+        await Say("Add a method that says hello");
+        List<JsonObject> asked;
+        lock (_asked) asked = [.. _asked.Select(a => a.Body)];
+        var systems = asked.Select(b => (string)b["system"]!).Distinct().ToList();
+        Assert.Equal(2, systems.Count);     // each stays the same for the whole conversation
+        var leads = systems.Single(s => s.StartsWith("You are the coordinator"));
+        foreach (var system in systems)
+        {
+            Assert.Contains(rules[0].Rule, system);
+            Assert.Contains("## C# and .NET", system);
+            Assert.Contains("Always say moo.", system);
+        }
+        // The coordinator waits for the others, so what it read is kept for an hour. A worker goes on at once.
+        Assert.All(asked, b => Assert.Equal((string)b["system"]! == leads ? "1h" : null, (string?)b["cache_control"]!["ttl"]));
+        // Another style is told behind the rest, and the beginning stays as it was.
+        style.Set(csharp, option, rules[1].Name, here: true);
+        await Say("And now?");
+        JsonObject last;
+        lock (_asked) last = _asked[^1].Body;
+        Assert.Equal(leads, (string)last["system"]!);
+        Assert.Contains(JsonEncodedText.Encode(rules[1].Rule, System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString(), ((JsonArray)last["messages"]!)[^1]!.ToJsonString(new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+    }
+
+    [Fact]
+    public void The_user_decides_when_a_conversation_is_summarised()
+    {
+        var options = new Options();
+        int At(string name, OnlineModel? other = null) => new OnlineSeat(null!, other ?? Model(name), options).CompressAt(options);
+        Assert.Equal((150000, 85000), (At("claude:claude-opus-5-6"), At("claude:claude-haiku-5-5")));
+        options.OnlineCompressAt = 600000;
+        Assert.Equal((600000, 85000, 231200), (At("claude:claude-opus-5-6"), At("claude:claude-haiku-5-5"), At("openai:gpt-6.2-sol")));
+        Assert.Equal(45875, At("", Model("server:x") with { Context = 65536 }));
+        var ledger = new Ledger(options);
+        ledger.Add(Model("claude:claude-opus-5-6"), new(0, 0, 100_000, 0, WrittenLong: 100_000));
+        Assert.Equal(0.5 + 0.8, ledger.Spent, 6);
+    }
+
+    [Fact]
     public async Task The_tab_Online_gives_a_model_to_who_you_choose()
     {
         var options = new Options { OnlineServer = _address + "v1", SessionFolder = _root, ModelFolders = [_root], DownloadFolder = _root };

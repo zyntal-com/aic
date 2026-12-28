@@ -69,6 +69,7 @@ all of them back, remove the file.
 | [`loadModelAtStart`](model.md#load-it-at-start) | Load it at start | Model |
 | [`toolCalls`](model.md#way-of-calling-tools) | Way of calling tools | Model |
 | [`modelPerRole`](online.md#who-uses-what) | Who uses what | Online |
+| [`onlineCompressAt`](online.md#summarise-from) | Summarise from | Online |
 | [`onlineEffort`](online.md#how-much-they-think) | How much they think | Online |
 | [`onlineServer`](online.md#your-own-server) | Your own server | Online |
 | [`modelFolders`](model.md#folders-with-models) | Folders with models | Model |

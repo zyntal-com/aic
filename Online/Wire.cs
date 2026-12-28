@@ -17,8 +17,9 @@ sealed record Answered(List<(string Id, string Tool, string Text)> Results) : Tu
 
 /// <summary>Everything for one request.</summary>
 /// <param name="Effort">How much to think: one of the words of the model.</param>
+/// <param name="Waits">Longer than a few minutes can pass before the next request, so the service should keep it longer.</param>
 /// <param name="Conversation">The same for all requests of one conversation, so that the service finds again what it had kept.</param>
-sealed record Request(OnlineModel Model, string Instructions, IReadOnlyList<ToolInfo> Tools, IReadOnlyList<Turn> Turns, string Effort, string Conversation);
+sealed record Request(OnlineModel Model, string Instructions, IReadOnlyList<ToolInfo> Tools, IReadOnlyList<Turn> Turns, string Effort, string Conversation, bool Waits = false);
 
 /// <summary>A call of a tool, with the number that the service gave it.</summary>
 sealed record OnlineCall(string Id, ToolCall Call);
@@ -162,6 +163,8 @@ sealed class ClaudeWire : Wire
             // The service finds the longest beginning that it still has, and moves the mark along by itself.
             ["cache_control"] = new JsonObject { ["type"] = "ephemeral" },
         };
+        // Otherwise it is gone after five minutes. An hour costs more to write once, and that is less than writing everything again after every wait.
+        if (r.Waits) body["cache_control"]!["ttl"] = "1h";
         if (r.Tools.Count > 0)
             // Sent as it is written, so that a long file does not look like silence. What comes is checked here.
             body["tools"] = new JsonArray([.. r.Tools.Select(t => new JsonObject { ["name"] = t.Name, ["description"] = t.Description, ["input_schema"] = Schema(t), ["eager_input_streaming"] = true })]);
@@ -222,7 +225,8 @@ sealed class ClaudeWire : Wire
             if (usage.ValueKind != JsonValueKind.Object) return;
             // The later counts replace the earlier ones. What is not said again did not change.
             int Latest(string name, int before) => usage.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : before;
-            Used = new(Latest("input_tokens", Used.Input), Latest("cache_read_input_tokens", Used.Cached), Latest("cache_creation_input_tokens", Used.Written), Latest("output_tokens", Used.Output));
+            var hour = Part(usage, "cache_creation") is { ValueKind: JsonValueKind.Object } kept ? Number(kept, "ephemeral_1h_input_tokens") : Used.WrittenLong;
+            Used = new(Latest("input_tokens", Used.Input), Latest("cache_read_input_tokens", Used.Cached), Math.Max(0, Latest("cache_creation_input_tokens", Used.Written + Used.WrittenLong) - hour), Latest("output_tokens", Used.Output), hour);
         }
 
         protected override (JsonArray, List<OnlineCall>) Finish()

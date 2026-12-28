@@ -23,6 +23,14 @@ coordinator, and your own card for the workers. Notes and `/btw` always use the 
 More thinking helps with difficult work, and costs more. `auto` is `medium`, and `high` for roles that you let think the most in [Thinking](agents.md). A model that does not
 know a level takes the nearest one below it.
 
+### Summarise from
+
+`onlineCompressAt` · 20000 to 900000 tokens · default: `150000`
+
+From this length on, a conversation is replaced by a summary that the model writes itself: what you want, what is done, what it learned, and what is left. The coordinator and every worker
+have a conversation of their own. Lower is cheaper, as every step pays for reading everything again. Higher remembers more details. It is never beyond the length from which a model
+costs more (Claude Haiku 5.5: 85k), and at most 70% of what a model can read. [Compression](model.md#way) `off` waits until 85% of what it can read.
+
 ### Ask at this many dollars
 
 `spendingLimit` · a number · default: `2`

@@ -26,6 +26,12 @@ With a free tier, Google uses it to improve its products.
 
 `↑ Anthropic $0.42` below the input means that a model of Anthropic is in use, and what this conversation cost so far.
 
+## Your rules
+
+Everything counts online too: your [style](settings/style.md) per language, the best practices, what aic remembers, and the `AGENTS.md` of the project. Workers get the rules of their task and of all
+languages in the project. An online coordinator gets them as well, and hears it when you change your style. The rules stand at the beginning of every conversation, also after a summary, so the services keep them
+and read them again for a small part of the price. Every line that is written is checked against your style by aic itself.
+
 ## What it costs
 
 - `/model` shows the price of every model, and `/status` what this conversation cost.
@@ -39,5 +45,5 @@ what is in there is added, and replaces ours.
 
 ## What was tested
 
-Your own server was tested with LM Studio, and Claude with a real account and Opus 5.6. OpenAI, the ChatGPT plan and Gemini are written after their documentation of December 2026 and tested against a pretend server, and not yet with a real account.
+Claude, OpenAI and Gemini were used with a real account, and your own server with LM Studio. The login with a ChatGPT plan is written after the documentation of December 2026 and tested against a pretend server.
 [Tell us](https://github.com/zyntal-com/aic/issues) how it goes.

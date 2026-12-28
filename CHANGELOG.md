@@ -4,7 +4,10 @@ All notable changes to this project are written down in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-28
+
+aic can now also work with online models, for everybody or only for some roles. It still runs on your own graphics card unless you choose otherwise, and asks before your code goes anywhere.
+And local models get stuck less often, more of them work well, and `/audit` studies a whole project.
 
 ### Added
 - `/btw`: a chat beside the work, in a window on the left. Ask about the code or about what the team is doing, while the team goes on. It can look into the project, but it can change nothing. `Esc` or a click on ✕ closes it.
@@ -24,7 +27,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A worker is asked once more before it deletes the file that its assignment is about.
 - A worker only gets the tools that its task can need, so that a small model chooses better. A value that must be one of a few is checked, and an answer that only promises the next step is sent back.
 - `aic --bench` counts steps, wrong calls and promises, keeps every run, and has two more tasks. `--only` does some of them.
-- **Online models**, for who wants them: Claude, OpenAI, Gemini, your ChatGPT plan, or your own server such as LM Studio or Ollama. For everybody or per role, so an online model can lead while your own card does the work. `/login` keeps your key in the Credential Manager of Windows. aic asks for every project before anything goes there, shows what it costs, and stops at your limit. Tested with LM Studio and Claude; the others not yet with a real account.
+- **Online models**, for who wants them: Claude, OpenAI, Gemini, your ChatGPT plan, or your own server such as LM Studio or Ollama. For everybody or per role, so an online model can lead while your own card does the work. `/login` keeps your key in the Credential Manager of Windows. aic asks for every project before anything goes there, shows what it costs, and stops at your limit. Your style, best practices and remembered wishes count there too. Used for real with Claude, OpenAI, Gemini and LM Studio.
 - `setup.ps1 -Backend cuda` gets the engine for NVIDIA cards, for who builds aic from the source. Not tested by us.
 - `/clear` empties the screen and starts a new conversation. The one before stays, for `/resume`.
 - `/agents` chooses how many coding agents work at the same time, from 1 to 4, and says how many fit in your context. The frame around the input shows the number, and it can be chosen at the start, before the model loads.

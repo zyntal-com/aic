@@ -67,6 +67,7 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
             new("Use",
             [
                 Choice(nameof(Options.OnlineEffort), "How much they think", ("auto", "medium, and more for the roles that think the most"), ("low", "the cheapest"), ("medium", ""), ("high", ""), ("xhigh", ""), ("max", "the most expensive")) with { AsList = true },
+                Choice(nameof(Options.OnlineCompressAt), "Summarise from", ("60000", "60k, the cheapest"), ("100000", "100k"), ("150000", "150k"), ("300000", "300k, remembers more details"), ("600000", "600k, expensive")) with { AsList = true, Mark = () => $"  ({options.OnlineCompressAt / 1000}k tokens)" },
                 Number(nameof(Options.SpendingLimit), "Ask at this many dollars", 0, 10000),
                 Text(nameof(Options.OnlineServer), "Your own server"),
                 Text(nameof(Options.KeysFromEnvironment), "Use keys from"),
