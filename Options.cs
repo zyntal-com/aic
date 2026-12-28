@@ -94,6 +94,8 @@ sealed class Options
     public Dictionary<string, string> ModelPerRole { get; set; } = new() { ["coordinator"] = "same", ["coder"] = "same", ["explorer"] = "same", ["reviewer"] = "same", ["tester"] = "same", ["auditor"] = "same" };
     [About("How much the online models think: auto (medium, and more for the roles that think the most), low, medium, high, xhigh or max. More costs more. A model that does not know a level takes the nearest one.")]
     public string OnlineEffort { get; set; } = "auto";
+    [About("From how many tokens a conversation with an online model is summarised, 20000 to 900000. Lower is cheaper, as every step pays for reading all of it. Higher remembers more details. Never beyond the length from which a model costs more, and at most 70 percent of what the model can read.")]
+    public int OnlineCompressAt { get; set; } = 150000;
     [About("What the online models may cost in one conversation, in US dollars. At this limit aic stops and asks. It counts with the prices of our list, so the bill can be a little different. 0: no limit.")]
     public double SpendingLimit { get; set; } = 2;
     [About("The address of your own server for models, such as LM Studio (http://localhost:1234/v1), Ollama (http://localhost:11434/v1), llama-server or vLLM. On this PC or on another one of yours.")]
@@ -210,6 +212,7 @@ sealed class Options
         options.CompressAt = Math.Clamp(options.CompressAt, 5, 95);
         options.ContextSize = Math.Max(options.ContextSize, 16384);
         if (options.OnlineEffort is not ("low" or "medium" or "high" or "xhigh" or "max")) options.OnlineEffort = "auto";
+        options.OnlineCompressAt = Math.Clamp(options.OnlineCompressAt, 20000, 900000);
         options.SpendingLimit = Math.Max(0, options.SpendingLimit);
         if (options.ToolCalls is not ("own" or "common")) options.ToolCalls = "auto";
         options.MaxSteps = Math.Max(options.MaxSteps, 5);

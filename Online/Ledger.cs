@@ -4,10 +4,11 @@ namespace AiCoding.Online;
 /// <param name="Input">Read for the full price.</param>
 /// <param name="Cached">Read from what the service still had.</param>
 /// <param name="Written">Read, and kept by the service for the next time.</param>
-sealed record Usage(int Input, int Cached, int Written, int Output)
+/// <param name="WrittenLong">The same for an hour instead of minutes, which costs twice as much as reading.</param>
+sealed record Usage(int Input, int Cached, int Written, int Output, int WrittenLong = 0)
 {
     /// <summary>How long the conversation is now.</summary>
-    public int Length => Input + Cached + Written + Output;
+    public int Length => Input + Cached + Written + WrittenLong + Output;
 }
 
 /// <summary>
@@ -44,12 +45,12 @@ sealed class Ledger(Options options, Func<string, CancellationToken, Task<bool>>
 
     public void Add(OnlineModel model, Usage usage, DateOnly? today = null)
     {
-        var price = model.PriceNow(usage.Input + usage.Cached + usage.Written, today ?? DateOnly.FromDateTime(DateTime.Now));
+        var price = model.PriceNow(usage.Length - usage.Output, today ?? DateOnly.FromDateTime(DateTime.Now));
         lock (_lock)
         {
             _tokens += usage.Length;
             _written += usage.Output;
-            if (price != null) _spent += (usage.Input * price.Input + usage.Cached * price.Cached + usage.Written * price.CacheWrite + usage.Output * price.Output) / 1e6;
+            if (price != null) _spent += (usage.Input * price.Input + usage.Cached * price.Cached + usage.Written * price.CacheWrite + usage.WrittenLong * price.Input * 2 + usage.Output * price.Output) / 1e6;
             // The own server and the ChatGPT plan cost nothing extra. Of the rest it has to be said.
             else if (model.Service != Service.Server && model.Service != Service.ChatGpt) _unknown = true;
         }

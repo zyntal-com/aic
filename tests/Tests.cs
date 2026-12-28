@@ -1034,7 +1034,7 @@ public sealed class Tests : IDisposable
             }
         });
         Assert.True(await Task.WhenAny(work, Task.Delay(15000)) == work, "The screen and the team wait for each other.");
-        for (var i = 0; i < 100 && !team.Tasks.All(t => t.IsOver); i++) await Task.Delay(50);
+        for (var i = 0; i < 900 && !team.Tasks.All(t => t.IsOver); i++) await Task.Delay(50);   // GitHub was once slower than five seconds
         Volatile.Write(ref stop, true);
         Assert.True(await Task.WhenAny(drawing, Task.Delay(5000)) == drawing, "The screen hangs.");
         Assert.All(team.Tasks, t => Assert.Equal(State.Failed, t.State));

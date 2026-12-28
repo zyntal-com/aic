@@ -192,9 +192,42 @@ sealed partial class Team : IDisposable
             {roles}
             {_memory.Describe()}
             {_library.ProjectRules()}
+            {CodeRules()}
             # The project: {_workspace.Root}
             {_workspace.Overview(Math.Clamp(_seats.ContextOf("coordinator") / 1000, 20, 150))}{Core()}
             {(earlier == "" ? "" : $"\n# The conversation so far, from before a restart. All tasks in it are over\n{earlier}")}
+            """;
+    }
+
+    /// <summary>What a worker or the coordinator should know about the languages of this project, whatever the words of a task are. In a new project that can be any.</summary>
+    List<Document> PracticesOfProject()
+    {
+        var all = _library.All("practices");
+        var used = _workspace.Files().Take(5000).Select(Path.GetExtension).Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(e => _library.PracticesFor("x" + e)).Select(p => p.Name).ToHashSet();
+        return used.Count == 0 ? all : [.. all.Where(p => p.Get("always") == "true" || used.Contains(p.Name))];
+    }
+
+    /// <summary>The style that the user chose, for every language.</summary>
+    string StyleRules() => string.Concat(_style.All().Select(l => _style.Rules(l.Name)));
+
+    string _toldStyle = "";
+
+    /// <summary>
+    /// The rules for code, for an online coordinator. It has room for them, and pays for them once as the service keeps them.
+    /// On the graphics card they would only take room from the work: there the workers have them, who write the code.
+    /// </summary>
+    string CodeRules()
+    {
+        if (!_seats.IsOnline("coordinator")) return "";
+        _toldStyle = StyleRules();
+        return $"""
+            # Rules for the code
+            Every worker gets these by itself, so do not repeat them in your instructions. Use them when you decide, answer questions and judge reports, and never ask for something that goes against them.
+            The wishes of the user go first, then the style of the project, then these.
+
+            {string.Join("\n\n", PracticesOfProject().Select(p => p.Text))}
+            {_toldStyle}
+
             """;
     }
 
@@ -445,6 +478,8 @@ sealed partial class Team : IDisposable
             await Docker.Known(task.Cancel.Token);
             var box = task.Toolbox = new Toolbox(task.Files, _permissions, _options, _library, _memory, _style, _git, _changelog, _map, _screen, $"Task {task.Id}", Report, Detail);
             var practices = _library.PracticesIn(task.Instructions + " " + task.Title);
+            // On the graphics card the others follow when it touches such a file. Online there is room for them from the beginning.
+            if (seat.IsOnline) practices = [.. practices.Concat(PracticesOfProject()).DistinctBy(p => p.Name)];
             box.AlreadyKnows(practices);
             var assignment = task.Instructions + string.Concat(before.Select(b => $"\n\nReport of task {b.Id} ({b.Title}), which came before yours:\n{b.Report}\nChanged files: {string.Join(", ", b.Files.Changed)}"));
             // Said once more at the end, where the model pays the most attention.
@@ -662,6 +697,8 @@ sealed partial class Team : IDisposable
             message.Append($"\n\nReport of task {task.Id} ({task.Title}): {task.State}\n{Shell.Shorten(task.Report, 6000)}\nChanged files: {(task.Files.Changed.Any() ? string.Join(", ", task.Files.Changed) : "none")}");
             _session.Log($"Report of task {task.Id}: {task.State}", Shell.Shorten(task.Report, 6000));
         }
+        // Behind the rest, and never by changing what it read at the start: that would cost the whole conversation again.
+        if (_seats.IsOnline("coordinator") && StyleRules() is var style && style != _toldStyle) message.Append($"\n\n[The user changed the style for code. From now on only this counts:\n{(_toldStyle = style) switch { "" => "no rules of their own", var rules_ => rules_ }}]");
         // The coordinator read the rules when it started, so new ones have to be told.
         if (_library.RulesFile() is { } rules && news.Any(t => t.Files.Changed.Contains(rules, StringComparer.OrdinalIgnoreCase))) message.Append($"\n\n{rules} was changed. From now on this counts:\n{_library.ProjectRules()}");
         message.Append(said != "" ? $"\n\nThe user says:\n{said}" : "\n\nTell the user the outcome.");

@@ -19,7 +19,7 @@ sealed class OnlineSeat(OnlineClient client, OnlineModel model, Options options)
     /// Much earlier than needed: a million tokens would fit, but every step pays for reading all of it again, and some models
     /// cost more from a certain length.
     /// </summary>
-    public override int CompressAt(Options _) => (int)Math.Min(Math.Min(150000, model.Context * 0.7), model.LongFrom > 0 ? model.LongFrom * 0.85 : double.MaxValue);
+    public override int CompressAt(Options now) => (int)Math.Min(Math.Min(now.OnlineCompressAt, model.Context * 0.7), model.LongFrom > 0 ? model.LongFrom * 0.85 : double.MaxValue);
 
     public override Conversation Open(Agent agent) => _talk = new OnlineConversation(client, model, Effort(options.OnlineEffort, agent.ThinkingBudget, agent.Thinking, model.Efforts), agent);
 
@@ -58,6 +58,9 @@ sealed class OnlineConversation(OnlineClient client, OnlineModel model, string e
     static string NewId() => $"aic-{Guid.NewGuid():N}";
 
     protected override int ContextSize => model.Context;
+
+    /// <summary>Whether it waits for people and for others between its steps, as the coordinator does. A worker with an assignment goes on at once.</summary>
+    bool Waits => Agent.Assignment == null;
 
     static int Guess(IEnumerable<Turn> turns) => turns.Sum(t => t switch { Said s => s.Text.Length, Answered a => a.Results.Sum(r => r.Text.Length), _ => 0 }) / 3;
 
@@ -98,7 +101,7 @@ sealed class OnlineConversation(OnlineClient client, OnlineModel model, string e
             Agent.Activity.Doing = $"waiting for {model.Name}";
         }
         Begin();
-        var received = await client.Send(new(model, Agent.Instructions, [.. Agent.Tools.Select(t => t.Info)], _turns, effort, _id),
+        var received = await client.Send(new(model, Agent.Instructions, [.. Agent.Tools.Select(t => t.Info)], _turns, effort, _id, Waits),
             piece =>
             {
                 if (isThinking) Agent.Live("\n</think>\n\n");
@@ -154,7 +157,7 @@ sealed class OnlineConversation(OnlineClient client, OnlineModel model, string e
         var waiting = unread ?? string.Join("\n\n", _next.Select(t => t switch { Said s => s.Text, Answered a => string.Join("\n\n", a.Results.Select(r => $"Result of {r.Tool}:\n{r.Text}")), _ => "" }));
         // The question goes behind everything else, so that the service still has the rest and it stays cheap.
         List<Turn> asked = [.. _turns, .. _open.Count > 0 ? (Turn[])[Results(Waiting)] : [], new Said(AskForNotes)];
-        var summary = (await client.Send(new(model, Agent.Instructions, [.. Agent.Tools.Select(t => t.Info)], asked, effort, _id), _ => { }, _ => { }, p => Agent.OnNotice?.Invoke(p), cancel)).Text.Trim();
+        var summary = (await client.Send(new(model, Agent.Instructions, [.. Agent.Tools.Select(t => t.Info)], asked, effort, _id, Waits), _ => { }, _ => { }, p => Agent.OnNotice?.Invoke(p), cancel)).Text.Trim();
         cancel.ThrowIfCancellationRequested();
         if (summary.Length < 40) summary = $"(No summary could be written. These were the last steps.)\n{string.Join('\n', _last)}";
         Agent.Write("summary", summary);
