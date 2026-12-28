@@ -1337,7 +1337,8 @@ public sealed class Tests : IDisposable
         var use = box.Working().Single(t => t.Info.Name == "use_starter");
         var said = await use.Run(new(new() { ["name"] = "maze-game-pygame", ["folder"] = "app" }), default);
         Assert.Contains("app/game.py", said);
-        Assert.Equal(File.ReadAllText(Path.Combine(Options.Home, "starters", "maze-game-pygame", "game.py")), File.ReadAllText(Path.Combine(_root, "app", "game.py")));
+        // A new Python file gets the line endings of the web, whatever git made of the starter on this PC.
+        Assert.Equal(File.ReadAllText(Path.Combine(Options.Home, "starters", "maze-game-pygame", "game.py")).ReplaceLineEndings("\n"), File.ReadAllText(Path.Combine(_root, "app", "game.py")));
         await Assert.ThrowsAsync<ToolException>(() => use.Run(new(new() { ["name"] = "maze-game-pygame", ["folder"] = "app" }), default));
         await Assert.ThrowsAsync<ToolException>(() => use.Run(new(new() { ["name"] = "maze-game-pygame", ["folder"] = "../out" }), default));
         // The same once more under another name is refused, and something else is not.
