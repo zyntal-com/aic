@@ -36,7 +36,8 @@ These are all the connections that aic makes itself:
 | once a day | GitHub | asks for the number of the newest version. Turn it off with `updates: off` in `/settings` |
 | when you update | GitHub | downloads the new version |
 | when you search for a model or download one | Hugging Face | your search words, and the model |
-| when an agent wants to read a web page | that website | only after you said yes |
+| when an agent wants to read a web page or download a file | that website | only after you said yes |
+| when an agent wants to search the web | DuckDuckGo | its search words, only after you said yes |
 
 Commands that you let the agents run, and MCP servers that you add, can make connections of their own.
 

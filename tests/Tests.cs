@@ -1393,4 +1393,150 @@ public sealed class Tests : IDisposable
         Assert.Contains("every search", asked[0]);
         Assert.Contains("wants to download: https://cdn.example/a.css and save it as a.css", asked[1]);
     }
+
+    [Theory]
+    [InlineData(@"Get-ChildItem C:\ -Recurse -Filter php.exe -ErrorAction SilentlyContinue", true)]
+    [InlineData(@"Get-ChildItem 'C:\Program Files' -Recurse", true)]
+    [InlineData(@"cmd /c dir C:\ /s /b php.exe", true)]
+    [InlineData(@"Get-ChildItem C:\Users\me -Recurse", true)]
+    [InlineData(@"gci $env:ProgramFiles -Recurse", true)]
+    [InlineData(@"Get-ChildItem -Recurse C:\Projects\shop\assets", false)]
+    [InlineData(@"Get-ChildItem -Recurse src", false)]
+    [InlineData(@"cmd /c dir /a /s C:\Projects\shop", false)]
+    [InlineData(@"Get-ChildItem C:\Projects -Recurse -Force", true)]
+    [InlineData("dotnet build", false)]
+    public void Searching_the_whole_disk_is_refused(string command, bool whole) => Assert.Equal(whole, Shell.SearchesTheDisk(command, @"C:\Projects"));
+
+    [Theory]
+    [InlineData("php --version", "php")]
+    [InlineData("cd www; php -l index.php", "php")]
+    [InlineData("cmd /c 'where php'", "php")]
+    [InlineData("Get-Command php -ErrorAction SilentlyContinue", "php")]
+    [InlineData(@"Get-ChildItem C:\php -Filter 'php*'", "php")]
+    [InlineData("docker run --rm site php -l index.php", null)]
+    [InlineData("node --check a.js", null)]
+    [InlineData("Get-Content index.php", null)]
+    [InlineData("dotnet build", null)]
+    public void Missing_programs_are_named(string command, string? missing) => Assert.Equal(missing, Shell.Missing(command, p => p is "node" or "docker"));
+
+    [Theory]
+    [InlineData("python -m pip install --quiet php-generator 2>&1", true)]
+    [InlineData("npm install -g typescript", true)]
+    [InlineData("winget install PHP.PHP", true)]
+    [InlineData("dotnet tool install --global x", true)]
+    [InlineData("npm install", false)]
+    [InlineData("npm install bootstrap", false)]
+    [InlineData("composer require twig/twig", false)]
+    [InlineData("docker run --rm site php -l a.php", false)]
+    public async Task Installing_on_the_pc_always_asks(string command, bool installs)
+    {
+        Assert.Equal(installs, Shell.Installs(command));
+        var asked = 0;
+        var permissions = new Permissions(new Options(), (_, _) => { asked++; return Task.FromResult(Answer.Always); }) { Mode = Mode.Auto };
+        await permissions.Demand("t", "command", command, default);
+        await permissions.Demand("t", "command", command, default);
+        Assert.Equal(installs ? 2 : 0, asked);
+    }
+
+    [Theory]
+    [InlineData("python -c \"import urllib.request; urllib.request.urlretrieve('https://x/a.css','a.css')\"", true)]
+    [InlineData("Invoke-WebRequest https://x/a.css -OutFile a.css", true)]
+    [InlineData("curl.exe -L -o a.css https://x/a.css", true)]
+    [InlineData("curl.exe -s http://localhost:8090/", false)]
+    [InlineData("Invoke-WebRequest http://localhost:8090/ -UseBasicParsing | Select-Object StatusCode", false)]
+    public void Downloads_go_through_the_tool(string command, bool downloads) => Assert.Equal(downloads, Shell.Downloads(command));
+
+    // ---- What an audit found ----
+
+    [Fact]
+    public async Task A_change_leaves_rare_line_breaks_alone()
+    {
+        var file = Path.Combine(_root, "a.txt");
+        File.WriteAllText(file, "one\ftwo\u2028three\r\nfour\r\n");
+        var box = Box(new FileSession(new Workspace(_root)));
+        Assert.Contains("1|one\ftwo\u2028three\n2|four", await box.Reading().First(t => t.Info.Name == "read_file").Run(new(new() { ["path"] = "a.txt" }), default));
+        await box.Working().First(t => t.Info.Name == "edit_file").Run(new(new() { ["path"] = "a.txt", ["old_text"] = "four", ["new_text"] = "five" }), default);
+        Assert.Equal("one\ftwo\u2028three\r\nfive\r\n", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public void An_older_encoding_never_loses_a_character_silently()
+    {
+        var file = Path.Combine(_root, "old.php");
+        File.WriteAllBytes(file, [(byte)'c', (byte)'a', (byte)'f', 0xE9, (byte)'\n']);
+        var files = new FileSession(new Workspace(_root));
+        Assert.Equal("caf\u00e9\n", files.Read(file));
+        Assert.Contains("\u20ac", Assert.Throws<ToolException>(() => files.Write(file, "caf\u00e9 5 \u20ac\n")).Message);
+        files.Write(file, "caf\u00e9s\n");
+        Assert.Equal([(byte)'c', (byte)'a', (byte)'f', 0xE9, (byte)'s', (byte)'\n'], File.ReadAllBytes(file));
+    }
+
+    [Fact]
+    public void The_check_at_the_end_shows_no_binary_files()
+    {
+        var files = new FileSession(new Workspace(_root));
+        files.WriteNew(Path.Combine(_root, "logo.png"), [0x89, (byte)'P', (byte)'N', (byte)'G', 0, 0, 1, 2]);
+        files.Write(Path.Combine(_root, "a.txt"), "hello\n");
+        var results = Box(files).Results();
+        Assert.Contains("logo.png: not a text file, 8 bytes", results);
+        Assert.Contains("=== a.txt ===\nhello", results);
+    }
+
+    [Fact]
+    public void What_a_command_made_belongs_to_the_task()
+    {
+        var files = new FileSession(new Workspace(_root));
+        File.WriteAllText(Path.Combine(_root, "old.txt"), "was here");
+        var before = files.Snapshot();
+        File.WriteAllText(Path.Combine(_root, "new.txt"), "made");
+        File.WriteAllText(Path.Combine(_root, "ignored.log"), "output");
+        Assert.Equal(["new.txt"], files.Adopt(before, name => !name.EndsWith(".log")));
+        Assert.Equal(["new.txt"], files.Changed);
+        Assert.Empty(files.Adopt(before, name => !name.EndsWith(".log")));
+        Assert.Equal(["new.txt"], files.Swap(undo: true).Restored);
+        Assert.False(File.Exists(Path.Combine(_root, "new.txt")));
+        Assert.True(File.Exists(Path.Combine(_root, "old.txt")));
+
+        // Very many at once are the output of a build.
+        before = files.Snapshot();
+        for (var i = 0; i < 60; i++) File.WriteAllText(Path.Combine(_root, $"out{i}.txt"), "x");
+        Assert.Empty(files.Adopt(before));
+    }
+
+    [Fact]
+    public void A_file_of_another_task_is_not_taken_along()
+    {
+        var files = new FileSession(new Workspace(_root), _ => throw new ToolException("taken"));
+        var before = files.Snapshot();
+        File.WriteAllText(Path.Combine(_root, "theirs.txt"), "x");
+        Assert.Empty(files.Adopt(before));
+    }
+
+    [Theory]
+    [InlineData("git status | select-string \u2013Path:C:\\Users\\me\\secret.txt")]
+    [InlineData("git log \u2014output=C:\\x.txt")]
+    public void A_long_dash_is_no_way_around_the_safe_commands(string command) => Assert.False(SafeCommands.Allows(command, false, () => true));
+
+    [Fact]
+    public void A_reply_in_progress_is_read_in_one_go()
+    {
+        Assert.Equal((true, "", false), Qwen.SoFar("hm", true));
+        Assert.Equal((false, "Hello", false), Qwen.SoFar("hm\n</think>\n\nHello", true));
+        Assert.Equal((false, "On it.", true), Qwen.SoFar("hm\n</think>\n\nOn it.\n<tool_call>\n<function=write_file>\n<parameter=content>\n<think> x", true));
+    }
+
+    [Fact]
+    public void A_web_page_becomes_text()
+    {
+        Assert.Equal("# Title\n- one\n- two", WebTools.HtmlToText("<html><head><title>x</title></head><body><script>var a = 1;</script><h1>Title</h1><ul><li>one</li><li>two</li></ul></body></html>"));
+    }
+
+    [Fact]
+    public void Search_finds_lines_in_order_and_skips_binary_files()
+    {
+        for (var i = 0; i < 30; i++) File.WriteAllText(Path.Combine(_root, $"f{i:00}.txt"), $"nothing\nneedle {i}\n");
+        File.WriteAllBytes(Path.Combine(_root, "f99.bin"), [.. "needle"u8, 0, 1]);
+        var found = Box(new FileSession(new Workspace(_root))).Reading().First(t => t.Info.Name == "search").Run(new(new() { ["pattern"] = "needle \\d+" }), default).Result;
+        Assert.Equal(string.Concat(Enumerable.Range(0, 30).Select(i => $"f{i:00}.txt:2: needle {i}\n")), found);
+    }
 }

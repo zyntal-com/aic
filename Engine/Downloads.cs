@@ -77,6 +77,20 @@ static class HuggingFace
             .Where(f => Models.IsModel(f.Name) && !Regex.IsMatch(f.Name, @"imatrix|-\d{5}-of-\d{5}", RegexOptions.IgnoreCase)).OrderBy(f => f.Size)];
     }
 
+    /// <summary>The fingerprint (SHA-256) that Hugging Face keeps of a large file, or null when it cannot be asked now.</summary>
+    public static async Task<string?> Fingerprint(string repository, string file, CancellationToken cancel)
+    {
+        try
+        {
+            using var json = await Json($"https://huggingface.co/api/models/{repository}/tree/main?recursive=true", cancel);
+            foreach (var f in json.RootElement.EnumerateArray())
+                if (f.TryGetProperty("path", out var path) && path.GetString() == file)
+                    return f.TryGetProperty("lfs", out var large) && large.TryGetProperty("oid", out var oid) && oid.GetString() is { Length: 64 } sum ? sum : null;
+            return null;
+        }
+        catch (Exception e) when (e is IOException or HttpRequestException or JsonException or InvalidOperationException || e is OperationCanceledException && !cancel.IsCancellationRequested) { return null; }
+    }
+
     public static string Address(string repository, string file) => $"https://huggingface.co/{repository}/resolve/main/{string.Join('/', file.Split('/').Select(Uri.EscapeDataString))}";
 
     /// <summary>Reads what a model says about itself, without downloading it.</summary>
@@ -261,6 +275,14 @@ sealed class Downloads(Options options)
                 }
                 if (d.Have != d.Total) throw new IOException("the connection was lost");
                 await using (var check = System.IO.File.OpenRead(part)) if (Gguf.Read(check) == null) throw new InvalidDataException();
+                // A download that went on after a pause may hold a piece of another version, or a piece that broke on the way. The start of the file does not show that.
+                if (await HuggingFace.Fingerprint(d.Repository, d.File, cancel) is { } wanted)
+                {
+                    bool same;
+                    await using (var whole = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan | FileOptions.Asynchronous))
+                        same = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(whole, cancel)).Equals(wanted, StringComparison.OrdinalIgnoreCase);
+                    if (!same) { System.IO.File.Delete(part); throw new RefusedException("the file is not the same as the one on Hugging Face, so it was thrown away. Download it again"); }
+                }
                 System.IO.File.Move(part, d.Target);
                 System.IO.File.Delete(part + ".json");
                 return;

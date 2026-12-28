@@ -9,14 +9,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - `/btw`: a chat beside the work, in a window on the left. Ask about the code or about what the team is doing, while the team goes on. It can look into the project, but it can change nothing. `Esc` or a click on ✕ closes it.
 - **Starters**: tested beginnings that a worker builds on, instead of beginning from nothing. The first one is a game in a maze with pygame, such as Pac-Man. You can add [your own](https://zyntal-com.github.io/aic/customising.html#starters-starters).
+- The workers can search the web and download files into the project, such as the newest Bootstrap. Both ask first, and programs are never downloaded.
+- When Docker runs, the workers know how to test with it, also when it is on another machine.
 - Good habits for games: speed that does not depend on the computer, a safe start, levels that can be won, and testing the play itself.
 
 ### Fixed
 - With PowerShell 7, workers were told that `&&` does not exist.
+- The coordinator knows what is installed, and no longer starts tasks to find out.
+- When the coordinator asks again for work that is being done, it now waits for the report instead of getting stuck.
+- Installing something on the PC, such as with `pip install`, always asks you, also in auto mode. A small model sometimes guesses the names of packages.
+- Commands that search through the whole PC are refused.
 - You are no longer asked what you already said.
 - A worker that keeps trying without finishing a step is told to take another way, instead of going round in circles until its steps are used up.
 - "It does not work" goes straight to a coder who has to repair it and prove it, and not first to somebody who only looks.
 - Test scripts such as `_check_levels2.py` are cleaned up, also when the worker forgot to say that they are temporary.
+- Changing a file no longer touches a form feed or one of the rare line breaks of Unicode somewhere else in it.
+- A file in an older encoding than UTF-8 no longer gets a `?` where a worker wrote a character that the encoding does not have. The worker is told instead.
+- Files that a command made, such as with `dotnet new`, belong to the task: `/undo` removes them and `/commit` takes them along. Not what git ignores, and not the output of a build.
+- A commit after the work, with `gitCommits` on `ask` or `auto`, only holds the files of the work. It no longer falls back on everything that is open.
+- A worker that runs out of steps still reads the results of its last step before it writes its report.
+- A website that answers very slowly, or a page that is built strangely, no longer keeps a worker waiting for ever.
+- A downloaded model is compared with the fingerprint that Hugging Face keeps of it, so a download that went wrong after a pause is noticed.
+- Pictures and fonts that a worker downloaded are no longer shown to it as text when it checks its own work.
+- `look_in_git` accepts a commit written as `HEAD:file`, and an MCP server that asks something unusual no longer breaks the connection.
+- A long dash, which PowerShell reads as the dash of an option, is no longer accepted in commands that run without asking.
+
+### Changed
+- Searching in a large project is faster: several files at the same time, and each opened once.
+- Less waiting between the steps: programs on the PATH, the best practices and the map of the code are looked up less often, and the screen is drawn once for a block of lines.
 
 ## [0.2.0] - 2026-12-27
 

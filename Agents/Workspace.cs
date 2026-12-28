@@ -102,8 +102,20 @@ sealed class Workspace(string root)
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         Span<byte> start = stackalloc byte[4096];
-        start = start[..file.Read(start)];
-        return start.Contains((byte)0) && !(start.Length > 1 && start[0] is 0xFF or 0xFE);
+        return IsBinary(start[..file.Read(start)]);
+    }
+
+    /// <param name="start">The first few thousand bytes of a file.</param>
+    public static bool IsBinary(ReadOnlySpan<byte> start) => start.Contains((byte)0) && !(start.Length > 1 && start[0] is 0xFF or 0xFE);
+
+    /// <summary>
+    /// A text with only one kind of line ending. Nothing else is touched: a form feed or one of the rare line breaks of Unicode
+    /// stands in a file on purpose, and has to survive a change somewhere else in it.
+    /// </summary>
+    public static string Lines(string text, string ending = "\n")
+    {
+        if (text.Contains('\r')) text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        return ending == "\n" ? text : text.Replace("\n", ending);
     }
 
     /// <summary>The start of the file list, for a first impression of the project.</summary>
@@ -140,8 +152,8 @@ sealed class FileSession(Workspace workspace, Action<string>? claim = null)
         (byte[]? Before, byte[]? After) change;
         bool known;
         lock (Writing) known = _changes.TryGetValue(full, out change);
-        var old = known && change.Before != null ? Decode(change.Before, out _).ReplaceLineEndings("\n").Split('\n').ToHashSet() : [];
-        return Decode(ReadShared(full), out _).ReplaceLineEndings("\n").Split('\n').Select((text, i) => (i + 1, text)).Where(l => !old.Contains(l.text));
+        var old = known && change.Before != null ? Workspace.Lines(Decode(change.Before, out _)).Split('\n').ToHashSet() : [];
+        return Workspace.Lines(Decode(ReadShared(full), out _)).Split('\n').Select((text, i) => (i + 1, text)).Where(l => !old.Contains(l.text));
     }
 
     static string Fingerprint(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
@@ -188,7 +200,10 @@ sealed class FileSession(Workspace workspace, Action<string>? claim = null)
                 // Windows PowerShell reads scripts without this mark in the wrong encoding.
                 if (Path.GetExtension(full).ToLowerInvariant() is ".ps1" or ".psm1" && !Ascii.IsValid(text)) encoding = new UTF8Encoding(true);
             }
-            byte[] after = [.. encoding.GetPreamble(), .. encoding.GetBytes(text.ReplaceLineEndings(newline))];
+            // An older file is kept in its own encoding, which knows only 256 characters. Any other would silently become a question mark.
+            if (ReferenceEquals(encoding, Encoding.Latin1) && text.FirstOrDefault(c => c > 0xFF) is var strange and not '\0')
+                throw new ToolException($"Not written: this file is not in UTF-8 but in an older encoding, which cannot hold the character \"{strange}\" (and perhaps others). Use plain characters in this file, or write such a character the way the language allows, such as an entity or an escape code.");
+            byte[] after = [.. encoding.GetPreamble(), .. encoding.GetBytes(Workspace.Lines(text, newline))];
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
             File.WriteAllBytes(full, after);
             Remember(full, before, after);
@@ -240,6 +255,42 @@ sealed class FileSession(Workspace workspace, Action<string>? claim = null)
             File.WriteAllBytes(full, data);
             Remember(full, null, data);
         }
+    }
+
+    /// <summary>The files that are there now, to see afterwards what a command made. Null in a project that is too large to look through every time.</summary>
+    public HashSet<string>? Snapshot()
+    {
+        var all = workspace.Files().Take(MostToWatch + 1).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return all.Count > MostToWatch ? null : all;
+    }
+
+    const int MostToWatch = 20000, MostMade = 50, LargestMade = 1_000_000;
+
+    /// <summary>
+    /// Takes the files that a command made into this task, so that they are undone and committed with the rest.
+    /// Many new files at once are the output of a build or an installation, and those are nobody's work.
+    /// </summary>
+    /// <param name="before">What <see cref="Snapshot"/> gave before the command.</param>
+    /// <param name="wanted">Whether a file counts, by its name in the project. For what git ignores.</param>
+    /// <returns>The names of the files that were taken.</returns>
+    public List<string> Adopt(HashSet<string>? before, Func<string, bool>? wanted = null)
+    {
+        if (before == null) return [];
+        var made = workspace.Infos().Take(MostToWatch + 1).Where(f => !before.Contains(f.FullName) && (wanted == null || wanted(workspace.Relative(f.FullName)))).Take(MostMade + 1).ToList();
+        if (made.Count > MostMade) return [];
+        var taken = new List<string>();
+        foreach (var file in made)
+            try
+            {
+                if (file.Length > LargestMade) continue;
+                lock (Writing) if (_changes.ContainsKey(file.FullName)) continue;
+                Claim(file.FullName);
+                lock (Writing) Remember(file.FullName, null, ReadShared(file.FullName));
+                taken.Add(workspace.Relative(file.FullName));
+            }
+            // Of another task, or gone again already.
+            catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException) { }
+        return taken;
     }
 
     void Remember(string full, byte[]? before, byte[]? after)

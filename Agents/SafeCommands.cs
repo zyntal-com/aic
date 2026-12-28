@@ -101,7 +101,8 @@ static partial class SafeCommands
     }
 
     // Words without anything that PowerShell gives a meaning, or a whole word between double quotes.
-    [GeneratedRegex("""^\s*(?:(?:[^\s"'`;&|<>$(){}@%,\[\]*?#]+|/[cC]:"[^"`$\r\n]*"|"[^"`$\r\n]*")(?:\s+|$))*$""")]
+    // The long dashes too: PowerShell reads them as the dash that begins an option, and nothing here would know it for one.
+    [GeneratedRegex("""^\s*(?:(?:[^\s"'`;&|<>$(){}@%,\[\]*?#\u2013\u2014\u2015]+|/[cC]:"[^"`$\r\n]*"|"[^"`$\r\n]*")(?:\s+|$))*$""")]
     private static partial Regex Simple();
     [GeneratedRegex("""/[cC]:"[^"]*"|"[^"]*"|[^\s"]+""")]
     private static partial Regex Word();

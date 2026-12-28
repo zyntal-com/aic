@@ -34,13 +34,15 @@ sealed partial class Permissions(Options options, Func<string, CancellationToken
         var mode = Mode;
         if (kind == "command" && SafeCommands.Allows(subject, onlyLooking: mode == Mode.Plan, gitIsPlain ?? (() => true))) return;
         if (mode == Mode.Plan) throw new ToolException("Plan mode: only looking is allowed, nothing may be changed or run.");
-        if (rule == "allow" || mode == Mode.Auto || kind == "command" && IsAllowedByUser(subject)) return;
+        // A small model guesses names of packages, and somebody may have put something bad under such a name. So a person looks at it.
+        var installs = kind == "command" && Shell.Installs(subject);
+        if (!installs && (rule == "allow" || mode == Mode.Auto || kind == "command" && IsAllowedByUser(subject))) return;
         var (key, covers) = Coverage(kind, subject);
-        lock (_always) if (_always.Contains(key)) return;
+        lock (_always) if (!installs && _always.Contains(key)) return;
 
         if (!canAsk) throw new ToolException("Nobody is here to approve this. Other commands will not be approved either: only building, testing and checking files is possible. Do not try variants. Use what is possible, and say in your report what was not tried.");
         var question = kind switch { "command" => $"{who} wants to run: {subject}", "web" when subject.StartsWith("search on ") => $"{who} wants to {subject}", "web" when subject.Contains(" and save it as ") => $"{who} wants to download: {subject}", "web" => $"{who} wants to read: {subject}", "mcp" => $"{who} wants to use: {subject}", _ => $"{who} wants to change: {subject}" };
-        switch (await ask($"{question}\n(always = {covers})", cancel))
+        switch (await ask(installs ? $"{question}\nThis installs something on your PC. Is it really the right name, from somebody you trust?\n(always asked, also in auto mode)" : $"{question}\n(always = {covers})", cancel))
         {
             case Answer.No: throw new ToolException("The user said no to this. Do not try it again; find another way or explain why it is needed.");
             case Answer.Always: lock (_always) _always.Add(key); break;

@@ -34,6 +34,7 @@ sealed class App : IDisposable
     string _shellOutput = "";
     bool _leaving;
     (long At, List<string> Files) _fileList;
+    int _listing;
 
     /// <summary>Something to say at the start.</summary>
     public string News { get; init; } = "";
@@ -423,12 +424,17 @@ sealed class App : IDisposable
     /// <summary>Finds files by loosely typed letters: "usrctl" finds src/UserController.php.</summary>
     List<Suggestion> SuggestFiles(string typed)
     {
-        if (_fileList.Files == null || Environment.TickCount64 - _fileList.At > 5000)
+        void Look()
         {
             var files = _workspace.Files().Take(20000).Select(_workspace.Relative).ToList();
             _fileList = (Environment.TickCount64, [.. files, .. files.Where(f => f.Contains('/')).Select(f => f[..(f.LastIndexOf('/') + 1)]).Distinct()]);
         }
-        return [.. _fileList.Files.Select(f => (File: f, Score: Score(f, typed))).Where(f => f.Score >= 0).OrderByDescending(f => f.Score).ThenBy(f => f.File.Length).Take(20)
+        // Only the first time the typing waits for it. After that the list of a moment ago serves while a new one is made:
+        // the screen stands still for as long as this takes, and with it everything that wants to show something.
+        if (_fileList.Files == null) Look();
+        else if (Environment.TickCount64 - _fileList.At > 5000 && Interlocked.Exchange(ref _listing, 1) == 0)
+            _ = Task.Run(() => { try { Look(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* the old list stays */ } finally { Volatile.Write(ref _listing, 0); } });
+        return [.. _fileList.Files!.Select(f => (File: f, Score: Score(f, typed))).Where(f => f.Score >= 0).OrderByDescending(f => f.Score).ThenBy(f => f.File.Length).Take(20)
             .Select(f => new Suggestion($"@{f.File} ", f.File))];
 
         static int Score(string file, string typed)
@@ -651,12 +657,14 @@ sealed class App : IDisposable
 
     /// <summary>Commits what the tasks changed, or everything when they changed nothing.</summary>
     /// <param name="sure">Do not ask first.</param>
-    async Task Commit(string message, bool sure)
+    /// <param name="onlyTheWork">Only the files of the tasks, and nothing when there are none: for a commit that the user did not ask for.</param>
+    async Task Commit(string message, bool sure, bool onlyTheWork = false)
     {
         if (!_git.IsRepository) { Say("This project is not a git repository. Start one with: !git init", Color.Warning); return; }
         if (Working.Tasks.Any(t => !t.IsOver)) { Say("Tasks are still running.", Color.Warning); return; }
         var open = await _git.Uncommitted();
         var work = Working.ToCommit().Where(open.Contains).ToArray();
+        if (work.Length == 0 && onlyTheWork) return;
         var files = work.Length > 0 ? work : [.. open];
         if (files.Length == 0) { Say("There is nothing to commit.", Color.Dim); return; }
         if (message == "")
@@ -694,7 +702,7 @@ sealed class App : IDisposable
     /// <summary>When the work is done, and the settings say so.</summary>
     async Task CommitAfterWork()
     {
-        try { if (_options.GitCommits != "off" && _screen.Interactive && Working.ToCommit().Length > 0 && Working.Tasks.All(t => t.State == State.Done || t.Committed || !t.Files.Changed.Any())) await Commit("", _options.GitCommits == "auto"); }
+        try { if (_options.GitCommits != "off" && _screen.Interactive && Working.ToCommit().Length > 0 && Working.Tasks.All(t => t.State == State.Done || t.Committed || !t.Files.Changed.Any())) await Commit("", _options.GitCommits == "auto", onlyTheWork: true); }
         catch (Exception e) when (e is InvalidOperationException or IOException or OperationCanceledException) { Say(e.Message, Color.Error); }
     }
 

@@ -12,6 +12,10 @@ namespace AiCoding.Agents;
 /// </summary>
 static class Shell
 {
+    // Asked for many times with every message and every task, while it hardly ever changes. A folder in the PATH may be on another PC, and slow.
+    // Stands first, as other fields here look for a program when they are made.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long At, string? Path)> Found = new(StringComparer.OrdinalIgnoreCase);
+
     // What models write from habit, and what does the same here.
     static readonly (Regex Form, string Instead)[] Bash =
     [
@@ -24,6 +28,31 @@ static class Shell
         (new(@"(^|[|;])\s*(export\s+\w+=|touch\s|which\s|chmod\s)"), "export, touch, which and chmod do not exist here."),
         (new(@"<<-?\s*\w+"), "There is no << here. Write a file with write_file."),
     ];
+
+    /// <summary>Whether a command installs something on the PC, and not only in the folder of the project.</summary>
+    public static bool Installs(string command) => Regex.IsMatch(command, @"\b(pip3?|uv\s+pip)(\.exe)?['""]?\s+install\b|\bpipx\s+install\b|\b(npm|pnpm)\b[^;|]*\s(-g|--global)\b|\byarn\s+global\b|\b(winget|choco|scoop|gem|cargo|conda)(\.exe)?\s+install\b|\bdotnet\s+tool\s+install\b[^;|]*(\s-g\b|--global)|\bInstall-(Module|Package|Script)\b|\bcomposer\s+global\b|\bmsiexec\b", RegexOptions.IgnoreCase);
+
+    /// <summary>Whether a command fetches a file from the internet by itself.</summary>
+    public static bool Downloads(string command) => Regex.IsMatch(command, @"\burlretrieve\b|\bDownloadFile\b|\bStart-BitsTransfer\b|\b(Invoke-WebRequest|iwr|curl|wget)(\.exe)?\b(?=[^;|]*(\s-o\b|\s-O\b|--output\b|-OutFile\b))", RegexOptions.IgnoreCase);
+
+    static readonly string[] Languages = ["php", "composer", "node", "npm", "npx", "python", "ruby", "perl", "java", "javac", "go", "cargo", "rustc"];
+
+    /// <summary>A program that a command starts or looks for, and that is not installed. Null when all is well.</summary>
+    public static string? Missing(string command) => Missing(command, p => Find(p) != null);
+
+    internal static string? Missing(string command, Func<string, bool> isInstalled)
+    {
+        // What stands in quotes may be for another program, but these are asked for with quotes too.
+        foreach (Match m in Regex.Matches(command, @"(?:^|[;|&(]|\bwhere(?:\.exe)?|\bGet-Command|-Filter)\s*['""]?(?<name>[a-z]+)(?:\*|\.exe)?['""]?(?=\s|$|[;|)])", RegexOptions.IgnoreCase))
+            if (m.Groups["name"].Value.ToLowerInvariant() is var name && Languages.Contains(name) && !isInstalled(name)) return name;
+        return null;
+    }
+
+    /// <summary>Whether a command goes through a whole disk or the folders of Windows and the user. That takes minutes, and what is there is nobody's business.</summary>
+    /// <param name="above">The folder in which the project stands, with everything else of the user.</param>
+    public static bool SearchesTheDisk(string command, string above = "") =>
+        Regex.IsMatch(command, @"(-Recurse\b|\s-r\b|\bdir\b[^|;]*\s/s\b|\bwhere(\.exe)?\s+/r\b)", RegexOptions.IgnoreCase)
+        && Regex.IsMatch(command, @"(?<![\w])([a-z]:[\\/]?(?=[\s'""*,;|]|$)|[a-z]:[\\/]+(Program Files|ProgramData|Windows|Users)([\\/]+[\w.\-]+)?[\\/]?(?=[\s'""*,;|]|$)|\$env:(SystemDrive|ProgramFiles|USERPROFILE|HOME)\b|\$HOME\b|~[\\/]?(?=\s|$))" + (above.Length > 3 ? $@"|{Regex.Escape(above)}[\\/]?(?=[\s'""*,;|]|$)" : ""), RegexOptions.IgnoreCase);
 
     /// <summary>What to use instead when a command was written for bash, or null when it is fine.</summary>
     public static string? NotPowerShell(string command)
@@ -42,6 +71,14 @@ static class Shell
     public static string Program { get; } = Find("pwsh") ?? Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
 
     public static string? Find(string program)
+    {
+        if (Found.TryGetValue(program, out var known) && Stopwatch.GetElapsedTime(known.At).TotalSeconds < 30) return known.Path;
+        var path = Look(program);
+        Found[program] = (Stopwatch.GetTimestamp(), path);
+        return path;
+    }
+
+    static string? Look(string program)
     {
         foreach (var folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             foreach (var extension in Path.HasExtension(program) ? (string[])[""] : [".exe", ".cmd", ".bat"])

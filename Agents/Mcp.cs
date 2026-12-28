@@ -123,7 +123,7 @@ sealed class McpConnection : IDisposable
                 {
                     // The server asks us something. A ping gets its answer; the rest we do not offer.
                     var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = idNode.DeepClone() };
-                    if (method.GetValue<string>() == "ping") reply["result"] = new JsonObject();
+                    if (method is JsonValue named && named.TryGetValue<string>(out var asked) && asked == "ping") reply["result"] = new JsonObject();
                     else reply["error"] = new JsonObject { ["code"] = -32601, ["message"] = "Not supported" };
                     await Send(reply, CancellationToken.None);
                     continue;

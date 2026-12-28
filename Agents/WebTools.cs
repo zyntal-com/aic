@@ -31,20 +31,30 @@ sealed class WebTools(Func<string, CancellationToken, Task> demand)
             if (address.Scheme != "https" && (onlySafe || address.Scheme != "http")) throw new ToolException("Only addresses that start with https:// are possible.");
             // Asked again after a redirect, as that may lead somewhere the user did not agree to.
             await demand(subject(address), cancel);
-            using var response = await Web.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, cancel);
-            if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } location) { address = new Uri(address, location); continue; }
-            if (!response.IsSuccessStatusCode) throw new ToolException($"The website answered {(int)response.StatusCode}{(response.StatusCode == HttpStatusCode.NotFound ? ": this address does not exist. Do not guess another one; find it with web_search" : "")}.");
-            await using var stream = await response.Content.ReadAsStreamAsync(cancel);
-            using var data = new MemoryStream();
-            var buffer = new byte[81920];
-            for (int read; (read = await stream.ReadAsync(buffer, cancel)) > 0;)
-            {
-                data.Write(buffer, 0, read);
-                if (data.Length > most) throw new ToolException($"This is larger than {most / 1_000_000} MB, which is too much.");
-            }
-            return (address, data.ToArray(), response.Content.Headers.ContentType?.MediaType ?? "");
+            // For the whole answer, and not only until it begins: a website that sends a little now and then would never end.
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            limit.CancelAfter(TimeSpan.FromSeconds(most > 10_000_000 ? 300 : 90));
+            try { if (await Fetch(address, most, limit.Token) is { } answer) return answer; }
+            catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new ToolException("The website took too long to answer."); }
         }
         throw new ToolException("This address keeps redirecting.");
+
+        // Null after a redirect, with the new address.
+        async Task<(Uri, byte[], string)?> Fetch(Uri from, int largest, CancellationToken stop)
+        {
+            using var response = await Web.GetAsync(from, HttpCompletionOption.ResponseHeadersRead, stop);
+            if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } location) { address = new Uri(from, location); return null; }
+            if (!response.IsSuccessStatusCode) throw new ToolException($"The website answered {(int)response.StatusCode}{(response.StatusCode == HttpStatusCode.NotFound ? ": this address does not exist. Do not guess another one; find it with web_search" : "")}.");
+            await using var stream = await response.Content.ReadAsStreamAsync(stop);
+            using var data = new MemoryStream();
+            var buffer = new byte[81920];
+            for (int read; (read = await stream.ReadAsync(buffer, stop)) > 0;)
+            {
+                data.Write(buffer, 0, read);
+                if (data.Length > largest) throw new ToolException($"This is larger than {largest / 1_000_000} MB, which is too much.");
+            }
+            return (from, data.ToArray(), response.Content.Headers.ContentType?.MediaType ?? "");
+        }
     }
 
     public async Task<(Uri From, string Text)> Read(string url, CancellationToken cancel)
@@ -87,13 +97,20 @@ sealed class WebTools(Func<string, CancellationToken, Task> demand)
         return found;
     }
 
-    static string HtmlToText(string html)
+    // A page can be written so that taking it apart never ends.
+    static readonly TimeSpan Patience = TimeSpan.FromSeconds(3);
+
+    internal static string HtmlToText(string html)
     {
-        html = Regex.Replace(html, @"<(script|style|svg|nav|footer|head)\b.*?</\1>|<!--.*?-->", "", RegexOptions.Singleline | RegexOptions.IgnoreCase);
-        html = Regex.Replace(html, @"<(br|/p|/div|/li|/tr|/h\d|/pre|/section)[^>]*>", "\n", RegexOptions.IgnoreCase);
-        html = Regex.Replace(html, @"<h(\d)[^>]*>", m => "\n" + new string('#', m.Groups[1].Value[0] - '0') + " ", RegexOptions.IgnoreCase);
-        html = Regex.Replace(html, "<li[^>]*>", "- ", RegexOptions.IgnoreCase);
-        return Regex.Replace(Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]+>", "")), @"[ \t]+", " "), @"\s*\n\s*\n\s*", "\n\n").Trim();
+        try
+        {
+            html = Regex.Replace(html, @"<(script|style|svg|nav|footer|head)\b.*?</\1>|<!--.*?-->", "", RegexOptions.Singleline | RegexOptions.IgnoreCase, Patience);
+            html = Regex.Replace(html, @"<(br|/p|/div|/li|/tr|/h\d|/pre|/section)[^>]*>", "\n", RegexOptions.IgnoreCase, Patience);
+            html = Regex.Replace(html, @"<h(\d)[^>]*>", m => "\n" + new string('#', m.Groups[1].Value[0] - '0') + " ", RegexOptions.IgnoreCase, Patience);
+            html = Regex.Replace(html, "<li[^>]*>", "- ", RegexOptions.IgnoreCase, Patience);
+            return Regex.Replace(Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]+>", "", RegexOptions.None, Patience)), @"[ \t]+", " ", RegexOptions.None, Patience), @"\s*\n\s*\n\s*", "\n\n", RegexOptions.None, Patience).Trim();
+        }
+        catch (RegexMatchTimeoutException) { throw new ToolException("This page is built too strangely to read. Find the same information on another page."); }
     }
 }
 
@@ -104,6 +121,9 @@ static class Docker
 
     /// <summary>Begins to look, so that the answer is there when a worker starts.</summary>
     public static void Prepare() => _ = Looking.Value;
+
+    /// <summary>Waits a moment for the answer. Another machine needs a few seconds, and a worker that starts without knowing it looks in the wrong places.</summary>
+    public static Task Known(CancellationToken cancel) => Task.WhenAny(Looking.Value, Task.Delay(8000, cancel));
 
     /// <summary>What a worker has to know, or empty when Docker does not answer.</summary>
     public static string Advice => Looking.Value is { IsCompletedSuccessfully: true } done ? done.Result : "";

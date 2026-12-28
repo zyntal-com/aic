@@ -25,6 +25,7 @@ sealed partial class CodeMap(Workspace workspace, Options options)
     const int LargestFile = 1_000_000, MostFiles = 30000;
     readonly ConcurrentDictionary<string, Known> _files = new(StringComparer.OrdinalIgnoreCase);
     readonly Lock _refreshing = new();
+    readonly ConcurrentDictionary<string, string> _names = new(StringComparer.Ordinal);
 
     /// <summary>For every name in the map in how many files it occurs. Counted once after a change, as there can be many thousands of both.</summary>
     Dictionary<string, int>? _used;
@@ -69,7 +70,14 @@ sealed partial class CodeMap(Workspace workspace, Options options)
                 {
                     var text = File.ReadAllText(f.Value.FullName);
                     var words = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (var word in Word().EnumerateMatches(text)) words.GetAlternateLookup<ReadOnlySpan<char>>().Add(text.AsSpan(word.Index, word.Length));
+                    // The same names stand in many files, and are kept only once.
+                    var names = _names.GetAlternateLookup<ReadOnlySpan<char>>();
+                    foreach (var word in Word().EnumerateMatches(text))
+                    {
+                        var span = text.AsSpan(word.Index, word.Length);
+                        if (!names.TryGetValue(span, out var name)) name = _names.GetOrAdd(span.ToString(), n => n);
+                        words.Add(name);
+                    }
                     List<Symbol> symbols;
                     try { symbols = CodeReader.Read(text, f.Value.Extension); }
                     catch (RegexMatchTimeoutException) { symbols = []; }   // too strange to read; search still finds it
@@ -189,10 +197,13 @@ sealed partial class CodeMap(Workspace workspace, Options options)
         return count == 0 ? "Not used anywhere else in the code.\n" : $"Used {count} times in {files} files{(count > shown ? $", of which {shown} are shown" : "")}:\n{text}";
     }
 
-    /// <summary>The types that most of the project leans on, for a first impression.</summary>
+    /// <summary>The types that most of the project leans on, for a first impression. Empty when the map is off or of no use here.</summary>
     public string Core(int most = 30)
     {
+        if (!IsOn) return "";
+        // Looked once, also for whether the map works: going through all folders takes a moment in a large project.
         Refresh();
+        if (Problem != "") return "";
         var types = _files.SelectMany(f => f.Value.Symbols.Where(s => s.IsType && s.Name.Length > 2).Select(s => (File: f.Key, Symbol: s))).Where(t => !IsAside(t.File)).DistinctBy(t => t.Symbol.Name).ToList();
         var core = types.Where(t => UsedIn(t.Symbol.Name) > 2).OrderByDescending(t => UsedIn(t.Symbol.Name)).Take(most).ToList();
         return core.Count == 0 ? "" : string.Join('\n', core.Select(t => $"{t.Symbol.Name}  {t.File}:{t.Symbol.Line}  used in {UsedIn(t.Symbol.Name) - 1} files{(t.Symbol.About == "" ? "" : $"  // {t.Symbol.About}")}"));

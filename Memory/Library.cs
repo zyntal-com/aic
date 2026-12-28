@@ -37,10 +37,21 @@ record Document(string Name, string Text, Dictionary<string, string> Settings)
 sealed class Library(Workspace workspace)
 {
     /// <param name="kind">practices, roles, skills, commands or starters: the name of the folder.</param>
-    public List<Document> All(string kind) =>
-        [.. new[] { Path.Combine(workspace.DataFolder, kind), Path.Combine(Options.UserFolder, kind), Path.Combine(Options.Home, kind) }.Where(Directory.Exists)
-            .SelectMany(d => Directory.GetFiles(d, "*.md")).DistinctBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-            .Select(f => Document.Read(f) with { FromProject = f.StartsWith(workspace.DataFolder, StringComparison.OrdinalIgnoreCase) })];
+    public List<Document> All(string kind)
+    {
+        var files = new[] { Path.Combine(workspace.DataFolder, kind), Path.Combine(Options.UserFolder, kind), Path.Combine(Options.Home, kind) }.Where(Directory.Exists)
+            .SelectMany(d => new DirectoryInfo(d).GetFiles("*.md")).DistinctBy(f => f.Name, StringComparer.OrdinalIgnoreCase).OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        // Asked for with every file that an agent reads and with every key in a command. The files are only read again when one of them changed.
+        var state = string.Join('|', files.Select(f => $"{f.FullName}*{f.LastWriteTimeUtc.Ticks}*{f.Length}"));
+        lock (_read)
+        {
+            if (!_read.TryGetValue(kind, out var known) || known.State != state)
+                _read[kind] = known = (state, [.. files.Select(f => Document.Read(f.FullName) with { FromProject = f.FullName.StartsWith(workspace.DataFolder, StringComparison.OrdinalIgnoreCase) })]);
+            return [.. known.Documents];
+        }
+    }
+
+    readonly Dictionary<string, (string State, List<Document> Documents)> _read = [];
 
     public Document? Find(string kind, string name) => All(kind).FirstOrDefault(d => d.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
