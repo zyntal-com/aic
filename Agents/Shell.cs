@@ -42,6 +42,8 @@ static class Shell
 
     internal static string? Missing(string command, Func<string, bool> isInstalled)
     {
+        // What Docker runs is in the container, and that is exactly where the language is.
+        if (Regex.IsMatch(command, @"^\s*docker(\.exe)?\s", RegexOptions.IgnoreCase)) return null;
         // What stands in quotes may be for another program, but these are asked for with quotes too.
         foreach (Match m in Regex.Matches(command, @"(?:^|[;|&(]|\bwhere(?:\.exe)?|\bGet-Command|-Filter)\s*['""]?(?<name>[a-z]+)(?:\*|\.exe)?['""]?(?=\s|$|[;|)])", RegexOptions.IgnoreCase))
             if (m.Groups["name"].Value.ToLowerInvariant() is var name && Languages.Contains(name) && !isInstalled(name)) return name;
@@ -130,7 +132,9 @@ static class Shell
             using var flooded = new CancellationTokenSource();
             void Collect(object _, DataReceivedEventArgs e)
             {
-                if (e.Data != null) lock (output) if (output.Length < 1_000_000) output.Append(e.Data).Append('\n'); else flooded.CancelAsync();
+                if (e.Data == null) return;
+                // A last line may come when everything is over already.
+                lock (output) if (output.Length < 1_000_000) output.Append(e.Data).Append('\n'); else try { flooded.CancelAsync(); } catch (ObjectDisposedException) { }
             }
             process.OutputDataReceived += Collect;
             process.ErrorDataReceived += Collect;

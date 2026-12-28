@@ -44,8 +44,8 @@ through their input and output work. Add them in `options.json`:
 | | |
 |---|---|
 | `command` | the program |
-| `arguments` | what is passed to it |
-| `environment` | variables that it gets |
+| `arguments` | what is passed to it (`args` is read too) |
+| `environment` | variables that it gets (`env` is read too) |
 | `enabled` | `false` leaves it out, without removing it |
 
 > [!WARNING]

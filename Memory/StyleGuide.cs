@@ -79,6 +79,9 @@ sealed class StyleGuide(Workspace workspace, bool withUser = true)
             // Otherwise the choice for all projects would seem to do nothing here.
             if (!here && new Dictionary<string, string>(Read(ProjectFile)) is var own && own.Remove(key)) Files.WriteSafely(ProjectFile, JsonSerializer.Serialize(own, Json));
             Files.WriteSafely(file, JsonSerializer.Serialize(all, Json));
+            // Two changes right after each other can have the same time on the file.
+            _read.Remove(file);
+            _read.Remove(ProjectFile);
         }
     }
 

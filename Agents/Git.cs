@@ -17,9 +17,17 @@ sealed partial class Git(Workspace workspace)
     sealed record Knowledge(long At, bool IsRepository, string Prefix, string[] Neutral);
     Knowledge? _known;
 
+    readonly Lock _knowing = new();
+
     Knowledge Know()
     {
         if (_known is { } known && Stopwatch.GetElapsedTime(known.At) < Fresh) return known;
+        // Several tasks ask at the same moment. One of them looks, and the others take its answer.
+        lock (_knowing) return _known is { } found && Stopwatch.GetElapsedTime(found.At) < Fresh ? found : Look();
+    }
+
+    Knowledge Look()
+    {
         if (Program == null || !HasGit()) return new(0, false, "", []);
         var answer = Run([], "rev-parse", "--is-inside-work-tree", "--show-prefix").Result is (0, var text) ? text.Split('\n') : [];
         var isRepository = answer is ["true", ..];

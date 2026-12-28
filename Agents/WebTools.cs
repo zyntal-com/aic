@@ -12,7 +12,7 @@ sealed class WebTools(Func<string, CancellationToken, Task> demand)
 
     static HttpClient Create()
     {
-        var web = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.All }) { Timeout = TimeSpan.FromSeconds(60) };
+        var web = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.All }) { Timeout = Timeout.InfiniteTimeSpan };   // every request has its own limit, for the whole answer
         web.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; aic)");
         return web;
     }

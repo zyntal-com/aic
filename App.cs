@@ -142,16 +142,42 @@ sealed class App : IDisposable
         if (engine.FreeVramGb > 0 && engine.VramGb > engine.FreeVramGb) yield return $"Only {engine.FreeVramGb:F1} GB was free, so a part went to normal memory and it will be slow. Close other programs that use the graphics card.";
     }
 
+    /// <summary>All at the same time: one that is slow or broken does not keep the others waiting.</summary>
     async Task ConnectServers()
     {
-        foreach (var (name, server) in _options.McpServers.Where(s => s.Value.Enabled))
+        var opened = await Task.WhenAll(_options.McpServers.Where(s => s.Value.Enabled).Select(async s =>
+        {
             try
             {
-                var connection = await McpConnection.Open(name, server, _workspace.Root, CancellationToken.None);
-                _servers.Add(connection);
-                Say($"MCP server {name}: {connection.Tools.Count} tools.", Color.Dim);
+                var connection = await McpConnection.Open(s.Key, s.Value, _workspace.Root, CancellationToken.None);
+                Say($"MCP server {s.Key}: {connection.Tools.Count} tools.", Color.Dim);
+                return connection;
             }
-            catch (Exception e) { Say($"MCP server {name} does not work: {e.Message}", Color.Warning); }
+            // Whatever a program of somebody else does wrong: the app starts without it.
+            catch (Exception e) when (e is not OutOfMemoryException) { Say($"MCP server {s.Key} does not work: {e.Message}", Color.Warning); return null; }
+        }));
+        _servers.AddRange(opened.OfType<McpConnection>());
+    }
+
+    /// <summary>Shows the servers, or starts them again: one that stopped, or one that was switched on in the settings.</summary>
+    async Task Mcp(string what)
+    {
+        if (what.Trim().ToLowerInvariant() is "reload" or "restart")
+        {
+            if (_team != null && !_team.IsIdle) { Say("Wait until everything is finished.", Color.Warning); return; }
+            foreach (var server in _servers) server.Dispose();
+            _servers.Clear();
+            await ConnectServers();
+            if (_team != null && _engine != null)
+            {
+                // The team knows its tools from the beginning, so it begins again, with what was said so far.
+                _team.Dispose();
+                for (var i = 0; i < Team.LanesFor(_options); i++) await _engine.Clear(_engine[i]);
+                _team = NewTeam(_team);
+            }
+        }
+        if (_servers.Count == 0) Say(_options.McpServers.Count == 0 ? "No MCP servers. Add one under Tools in /settings." : "No MCP server works now. /mcp reload tries again.", Color.Dim);
+        else _screen.PrintBox("mcp", string.Join('\n', _servers.Select(s => $"{s.Name}: {(s.Tools.Count == 0 ? "no tools" : string.Join(", ", s.Tools.Select(t => t.Name[(t.Name.IndexOf('_') + 1)..] + (s.OnlyLooks(t) ? "" : "*"))))}")) + "\n* only for workers that may change things. /mcp reload starts them again.", Color.Accent);
     }
 
     /// <param name="goOn">Go on with the last conversation in this folder.</param>
@@ -540,6 +566,7 @@ sealed class App : IDisposable
                 Say($"From {before / 1000.0:F1}k to {_engine.Used / 1000.0:F1}k tokens.", Color.Dim);
             }),
             new("status", "", "The model, its memory use and the settings that matter", _ => Done(ShowStatus)),
+            new("mcp", "[reload]", "The MCP servers and their tools; reload starts them again", r => Mcp(r)),
             new("update", "", "Install the newest version of aic", _ => Done(() => InBackground(() => Update()))),
             new("exit", "", "Leave", _ => Done(() => _leaving = true)),
         ];
@@ -756,7 +783,11 @@ sealed class App : IDisposable
 
     void ShowStatus()
     {
-        var e = _engine!;
+        if (_engine is not { } e)
+        {
+            Say($"No model is loaded. Choose one with /model. MCP: {(_servers.Count == 0 ? "none" : string.Join(", ", _servers.Select(s => s.Name)))}. Session: {_session.Name}.", Color.Warning);
+            return;
+        }
         _screen.PrintBox("status", $"""
             model       {e.File.Name}, {e.File.SizeGb:F1} GB, on {e.Device}
             context     {e.Used} of {e.ContextSize} tokens in use, shared by all tasks ({_options.ContextPrecision})

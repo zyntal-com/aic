@@ -90,7 +90,8 @@ static partial class SafeCommands
         }
         return words[0].ToLowerInvariant() switch
         {
-            "findstr" => rest.Count(w => !w.StartsWith('/')) + rest.Count(w => w.StartsWith("/c:", StringComparison.OrdinalIgnoreCase)) == 1
+            // It takes its options with a dash as well, and some of those read a file.
+            "findstr" => !rest.Any(w => w.StartsWith('-')) && rest.Count(w => !w.StartsWith('/')) + rest.Count(w => w.StartsWith("/c:", StringComparison.OrdinalIgnoreCase)) == 1
                 && rest.All(w => !w.StartsWith('/') || w.ToLowerInvariant() is "/i" or "/n" or "/r" or "/v" or "/l" || w.StartsWith("/c:", StringComparison.OrdinalIgnoreCase)),
             "select-string" => Only(["-pattern", "-simplematch", "-casesensitive"], ["-context"], 1),
             "select-object" => Only([], ["-first", "-last", "-skip"], 0),

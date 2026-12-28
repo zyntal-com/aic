@@ -78,6 +78,7 @@ by the model, costs no tokens, and only reads again what changed.
 | `/model`, `/get qwen coder` | switch, search and download models |
 | `/settings`, `/theme`, `/output` | everything else: see [Settings](settings/index.md) |
 | `/status`, `/stats`, `/update` | the model, your PC, a new version |
+| `/mcp`, `/mcp reload` | the MCP servers and their tools; start them again |
 
 ![The commands, with completion](images/commands.png)
 
