@@ -207,6 +207,12 @@ sealed partial class Team : IDisposable
         return used.Count == 0 ? all : [.. all.Where(p => p.Get("always") == "true" || used.Contains(p.Name))];
     }
 
+    /// <summary>
+    /// How many characters of a report the coordinator gets. What is cut out it has to look up again, which takes far longer than reading it.
+    /// Together the reports of one moment take at most about an eighth of what it can read.
+    /// </summary>
+    internal static int ReportRoom(int context, int reports) => Math.Clamp(context / 8 * 3 / Math.Max(1, reports), 6000, 60000);
+
     /// <summary>The style that the user chose, for every language.</summary>
     string StyleRules() => string.Concat(_style.All().Select(l => _style.Rules(l.Name)));
 
@@ -694,8 +700,8 @@ sealed partial class Team : IDisposable
         if (busy.Length > 0) message.Append($" [Busy: {string.Join("; ", busy.Select(t => $"task {t.Id}, {t.Title}{(t.Territory.IsEmpty ? "" : $" ({t.Territory})")}"))}]");
         foreach (var task in news)
         {
-            message.Append($"\n\nReport of task {task.Id} ({task.Title}): {task.State}\n{Shell.Shorten(task.Report, 6000)}\nChanged files: {(task.Files.Changed.Any() ? string.Join(", ", task.Files.Changed) : "none")}");
-            _session.Log($"Report of task {task.Id}: {task.State}", Shell.Shorten(task.Report, 6000));
+            message.Append($"\n\nReport of task {task.Id} ({task.Title}): {task.State}\n{Shell.Shorten(task.Report, ReportRoom(_seats.ContextOf("coordinator"), news.Length))}\nChanged files: {(task.Files.Changed.Any() ? string.Join(", ", task.Files.Changed) : "none")}");
+            _session.Log($"Report of task {task.Id}: {task.State}", Shell.Shorten(task.Report, 12000));
         }
         // Behind the rest, and never by changing what it read at the start: that would cost the whole conversation again.
         if (_seats.IsOnline("coordinator") && StyleRules() is var style && style != _toldStyle) message.Append($"\n\n[The user changed the style for code. From now on only this counts:\n{(_toldStyle = style) switch { "" => "no rules of their own", var rules_ => rules_ }}]");

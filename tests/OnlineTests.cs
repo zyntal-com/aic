@@ -403,6 +403,13 @@ public sealed class OnlineTests : IDisposable
         Assert.Contains(JsonEncodedText.Encode(rules[1].Rule, System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString(), ((JsonArray)last["messages"]!)[^1]!.ToJsonString(new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
     }
 
+    [Theory]
+    [InlineData(1_000_000, 8, 46875)]
+    [InlineData(1_000_000, 1, 60000)]
+    [InlineData(262_144, 8, 12288)]     // the reports of an audit are 6000 to 9000 long
+    [InlineData(32_768, 4, 6000)]
+    public void Reports_reach_the_coordinator_whole_when_there_is_room(int context, int reports, int room) => Assert.Equal(room, Team.ReportRoom(context, reports));
+
     [Fact]
     public void The_user_decides_when_a_conversation_is_summarised()
     {
