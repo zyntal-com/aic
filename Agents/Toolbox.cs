@@ -45,6 +45,8 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         {
             var full = Path.Combine(Workspace.Root, name);
             if (!File.Exists(full)) { text.Append($"\n{name}: deleted\n"); continue; }
+            // A picture or a font says nothing as text.
+            if (Workspace.IsBinary(full)) { text.Append($"\n{name}: not a text file, {new FileInfo(full).Length} bytes\n"); continue; }
             var content = File.ReadAllText(full);
             text.Append(text.Length + content.Length > 40000 ? $"\n{name}: too long to show here, read it again\n" : $"\n=== {name} ===\n{content}\n");
         }
@@ -167,32 +169,52 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
 
     string Search(ToolArguments a, CancellationToken cancel)
     {
+        var infos = Workspace.Infos(a.Optional("files")).Where(f => f.Length <= 4_000_000).ToList();
+        // With much to read the pattern is made into a program first: that takes a moment, and then every line goes faster.
+        var how = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | (infos.Count > 300 ? RegexOptions.Compiled : RegexOptions.None);
         Regex pattern;
-        try { pattern = new(a["pattern"], RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2)); }
-        catch (ArgumentException) { pattern = new(Regex.Escape(a["pattern"]), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
+        try { pattern = new(a["pattern"], how, TimeSpan.FromSeconds(2)); }
+        catch (ArgumentException) { pattern = new(Regex.Escape(a["pattern"]), how); }
         var found = new StringBuilder();
         var count = 0;
-        foreach (var file in Workspace.Files(a.Optional("files")))
+        try
         {
-            cancel.ThrowIfCancellationRequested();
-            try
-            {
-                if (new FileInfo(file).Length > 4_000_000 || Workspace.IsBinary(file)) continue;
-                var number = 0;
-                foreach (var line in File.ReadLines(file))
+            // Several files at the same time, and still in the order of the list.
+            foreach (var lines in infos.AsParallel().AsOrdered().WithCancellation(cancel).WithDegreeOfParallelism(Math.Clamp(Environment.ProcessorCount / 2, 1, 8)).Select(f => Matches(f, pattern)))
+                foreach (var line in lines)
                 {
-                    number++;
-                    if (!pattern.IsMatch(line)) continue;
-                    if (++count > 200) return found + "... and more. Search for something more specific.";
-                    var text = line.Trim();
-                    found.Append($"{Workspace.Relative(file)}:{number}: {(text.Length > 240 ? text[..240] + "..." : text)}\n");
+                    if (++count > MostFound) return found + "... and more. Search for something more specific.";
+                    found.Append(line);
                 }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* in use or not ours to read */ }
-            catch (RegexMatchTimeoutException) { throw new ToolException("This pattern takes too long. Use a simpler one."); }
         }
+        catch (AggregateException e) when (e.Flatten().InnerExceptions.Any(inner => inner is RegexMatchTimeoutException)) { throw new ToolException("This pattern takes too long. Use a simpler one."); }
         report($"searched \"{a["pattern"]}\": {count} found");
         return count == 0 ? "Nothing found." : found.ToString();
+    }
+
+    const int MostFound = 200;
+
+    /// <summary>The lines of one file that match, as they are shown. The file is opened once.</summary>
+    List<string> Matches(FileInfo file, Regex pattern)
+    {
+        var found = new List<string>();
+        try
+        {
+            using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
+            var start = new byte[4096];
+            if (Workspace.IsBinary(start.AsSpan(0, stream.Read(start)))) return found;
+            stream.Position = 0;
+            using var reader = new StreamReader(stream);
+            var name = Workspace.Relative(file.FullName);
+            for (var number = 1; found.Count <= MostFound && reader.ReadLine() is { } line; number++)
+            {
+                if (!pattern.IsMatch(line)) continue;
+                var text = line.Trim();
+                found.Add($"{name}:{number}: {(text.Length > 240 ? text[..240] + "..." : text)}\n");
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* in use or not ours to read */ }
+        return found;
     }
 
     /// <summary>The most characters to read in one go. With a small context a large bite would leave no room for the work itself.</summary>
@@ -201,7 +223,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     string Read(ToolArguments a)
     {
         var full = Workspace.Resolve(a["path"]);
-        var lines = files.Read(full).ReplaceLineEndings("\n").Split('\n');
+        var lines = Workspace.Lines(files.Read(full)).Split('\n');
         var start = Math.Clamp(a.Number("start_line", 1), 1, lines.Length);
         var count = Math.Clamp(a.Number("line_count", 1500), 1, 1500);
         var text = new StringBuilder();
@@ -287,8 +309,8 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         NotTheChangelog(full);
         files.Claim(full);
         await permissions.Demand(who, "edit", Workspace.Relative(full), cancel);
-        var before = files.Read(full).ReplaceLineEndings("\n");
-        var (oldText, newText) = (WithoutNumbers(a["old_text"].ReplaceLineEndings("\n")), WithoutNumbers(a["new_text"].ReplaceLineEndings("\n")));
+        var before = Workspace.Lines(files.Read(full));
+        var (oldText, newText) = (WithoutNumbers(Workspace.Lines(a["old_text"])), WithoutNumbers(Workspace.Lines(a["new_text"])));
         var after = Replace(before, oldText, newText, a.Flag("replace_all"));
         files.Write(full, after);
         Changed(full, $"edited {Workspace.Relative(full)} (+{newText.Split('\n').Length} -{oldText.Split('\n').Length})");
@@ -408,15 +430,23 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         var command = a["command"].Trim();
         // Before the user is asked to approve something that cannot work.
         if (Shell.NotPowerShell(command) is { } hint) throw new ToolException(hint);
+        if (Shell.Downloads(command)) throw new ToolException("Not run: use the tool download_file for this. It asks the user, checks what comes, and can be undone.");
+        if (Shell.Missing(command) is { } missing) throw new ToolException($"Not run: {missing} is not installed on this PC, and looking for it does not help. {(Docker.Advice is { Length: > 0 } docker ? docker : "So it cannot be tested here. Read the code once more carefully instead, and say in your report that it was not tested.")}");
+        if (Shell.SearchesTheDisk(command, Path.GetDirectoryName(Workspace.Root) ?? "")) throw new ToolException("Not run: this searches through the whole PC. Stay in the project folder. Which programs are installed stands in your instructions; what is not there is not there.");
         // There is a tool for this, which can be undone and needs no question.
         if (Regex.IsMatch(command, @"^(rm|del|erase|ri|Remove-Item)(\s+-(Force|f|Path|LiteralPath))*(\s*,?\s*(?!-)['""]?[\w./\\-]+\.\w+['""]?)+(\s+-Force)?$", RegexOptions.IgnoreCase)) throw new ToolException("Use the tool delete_file for this, once for every file. It needs no approval, and the user can undo it.");
         await permissions.Demand(who, "command", command, cancel);
+        var there = files.Snapshot();
         var clock = Stopwatch.StartNew();
         report($"$ {command}");
         var (code, output) = await Shell.Run(command, Workspace.Root, Math.Clamp(a.Number("timeout", options.CommandTimeout), 5, 1800), cancel);
         _unchecked.Clear();
         if (output.Trim() != "") detail?.Invoke(output.Trim());
         report(code == 0 ? $"  done in {clock.Elapsed.TotalSeconds:F0} s" : $"  failed ({code})");
+        // What the command made belongs to this task too: it is undone and committed with the rest. Not what git ignores, such as the output of a build.
+        Func<string, bool>? counts = null;
+        if (there != null && git.IsRepository) { var open = await git.Uncommitted(); counts = open.Contains; }
+        if (files.Adopt(there, counts) is { Count: > 0 } made) report($"  made by this command: {string.Join(", ", made)}");
         // Some models go on testing for ever, also when there is nothing left to find.
         var enough = files.Changed.Any() && ++_commandsSinceChange >= 4 ? $"\n\n(This is command {_commandsSinceChange} since your last change to the project. If the work is good, finish now with your report. What cannot be tested here, you simply mention.)" : "";
         return $"Exit code {code}\n{Shell.Shorten(output)}{Reminder()}{enough}";

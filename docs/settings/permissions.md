@@ -14,7 +14,7 @@ What the agents may do by themselves. `/settings`, tab **Permissions**. Read [Sa
 |---|---|---|
 | `edit` | Change files | only inside the project, and `/undo` puts it back |
 | `command` | Run commands | in PowerShell |
-| `web` | Read web pages | |
+| `web` | Read web pages | also searching the web, and downloading files into the project |
 | `mcp` | Use MCP tools | the tools of your [MCP servers](tools.md#mcp-servers) |
 
 | Choice | What it does |
@@ -30,6 +30,9 @@ The [mode](../using.md#modes) counts too:
 | **build** | does it | asks | refuses |
 | **plan** | refuses | refuses | refuses |
 | **auto** | does it | does it, **without asking** | refuses |
+
+**Installing something on your PC** always asks, also in auto mode and with `allow`. A small model sometimes guesses the name of a package, and somebody may
+have put something bad under that name.
 
 A few exact commands that build, test or look go without asking, unless `command` is `deny`. In plan mode only those that look.
 

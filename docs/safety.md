@@ -13,7 +13,8 @@ A language model makes mistakes, and texts that it reads can mislead it. aic lim
 - **A repository that would start programs** through its own git settings cannot do that while the agents look at it. A commit does run its hooks.
 - **Commands that come with a project** (`.aicoding\commands`) can never loosen the mode that you chose.
 - **Some commands are always refused**, also in auto mode, such as `git push` and `git reset --hard`. You decide which, in `/settings`.
-- **Web pages** are only read after you said yes. What stands on them is given to the model as information, not as an instruction.
+- **Installing something on your PC** always asks, also in auto mode, as a small model sometimes guesses names of packages.
+- **The web** is only read, searched or used for a download after you said yes. Programs are never downloaded. What stands on them is given to the model as information, not as an instruction.
 - **Commands end completely**, with everything they started, when they are done or take too long.
 
 ![A question before a command runs](images/ask.png)

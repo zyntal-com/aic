@@ -54,6 +54,7 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
         public LLama.Native.LLamaToken[] Reply = [];
         public string ReplyText = "";
         public bool Shortened;
+        public int? Saves;      // how many tokens shortening it would win; it does not change, so it is counted once
     }
 
     readonly List<Step> _steps = [];
@@ -82,6 +83,9 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
 
     /// <summary>Gets the final answer, and says what still has to be done before the agent may finish, or null when all is well.</summary>
     public Func<string, string?>? BeforeFinish { get; init; }
+
+    /// <summary>Asked after every step. A text ends the turn with that text, when going on would lead nowhere.</summary>
+    public Func<string?>? EndNow { get; init; }
 
     /// <summary>Called after every step with its number, and says what the agent has to hear, or null.</summary>
     public Func<int, string?>? AfterStep { get; init; }
@@ -173,10 +177,19 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
             results = Limited(results, engine.ContextSize / 2);
             _nextResults = results;
             _next = [.. engine.Format.Results(results, Thinking)];
+            if (EndNow?.Invoke() is { } last) return last;
             _nextText = string.Join("\n\n", results.Select(r => $"Result of {r.Item1}:\n{r.Item2}"));
         }
         // Do not lose what was done. Without tools it can only report.
-        Ask($"{(stuck ? "You keep repeating the same step" : "You have used all your steps")}. Do not call functions any more. Report honestly in a few sentences: what is done, what is not, and what is not tested.");
+        var enough = $"{(stuck ? "You keep repeating the same step" : "You have used all your steps")}. Do not call functions any more. Report honestly in a few sentences: what is done, what is not, and what is not tested.";
+        // Behind the results of its last step, which it has not read yet. A message of its own would take their place.
+        if (_nextResults.Count > 0)
+        {
+            Write("asked", enough);
+            _nextResults[^1] = (_nextResults[^1].Tool, $"{_nextResults[^1].Result}\n\n({enough})");
+            _next = [.. engine.Format.Results(_nextResults, Thinking)];
+        }
+        else Ask(enough);
         var report = engine.Format.Parse(await Reply(cancel), Thinking).Visible;
         throw new InvalidOperationException($"{(stuck ? "It got stuck, repeating the same step" : $"It did not finish within {MaxSteps} steps")}. Its own report:\n{report}");
     }
@@ -218,7 +231,7 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
     async Task<bool> Trim(CancellationToken cancel)
     {
         var old = _steps.SkipLast(KeepWhole).Where(s => !s.Shortened).ToList();
-        var saves = old.Sum(s => s.Results.Where(r => r.Result.Length > ShortResult).Sum(r => engine.Count(r.Result) - ShortResult / 3)
+        var saves = old.Sum(s => s.Saves ??= s.Results.Where(r => r.Result.Length > ShortResult).Sum(r => engine.Count(r.Result) - ShortResult / 3)
             + s.Reply.Length - engine.Format.WithoutThoughts(s.ReplyText, Thinking).Sum(p => engine.Count(p.Text)));
         if (saves < lane.Length * 0.3) return false;
         cancel.ThrowIfCancellationRequested();
@@ -276,22 +289,28 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
             // Even with thinking off some models open a short thought, or an empty one. That is no problem.
             var overthinking = false;
             var circling = false;
+            var calling = false;
             var pieces = 0;
             activity.Doing = "reading";
             var part = await engine.Generate(lane, MaxReply, piece =>
             {
                 reply.Append(piece);
                 lock (_log) _live.Append(piece);
+                // This runs where the model itself works, and all conversations wait for it. So it looks as little as it can.
                 if (++pieces % 4 != 0 && !piece.Contains('\n')) return true;
+                // Inside a call there are no thoughts and nothing for the user any more: often a whole file, which need not be read again and again.
+                if (calling) return pieces % 64 != 0 || !(circling = IsCircling(reply.ToString()));
                 var text = reply.ToString();
-                if (engine.Format.IsThinking(text, Thinking))
+                var now = engine.Format.SoFar(text, Thinking);
+                if (now.Thinking)
                 {
                     activity.Doing = "thinking";
                     thoughts = pieces;
                     return !(overthinking = !endedThought && thoughts > Math.Max(ThinkingBudget, 400));
                 }
                 activity.Doing = "writing";
-                Show(text);
+                calling = now.Calls;
+                Show(now.Visible);
                 return !(circling = pieces % 64 == 0 && IsCircling(text));
             }, cancel, Temperature);
             if (cancel.IsCancellationRequested)
@@ -333,19 +352,26 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
             _steps.Add(step);
             _nextText = "";   // answered now
             if (circling) reply.Append("\n(stopped: repeating itself)");
-            Show(reply.ToString(), all: true);
+            Show(engine.Format.VisibleSoFar(reply.ToString(), Thinking), all: true);
+            // Everything is on the screen before the tools say what they do.
+            await _showing;
             return reply.ToString();
         }
 
-        void Show(string text, bool all = false)
+        void Show(string visible, bool all = false)
         {
-            if (OnText == null) return;
-            var visible = engine.Format.VisibleSoFar(text, Thinking);
+            if (OnText is not { } show) return;
             // The last few characters may turn out to be the start of a tool call.
             var until = all ? visible.Length : Math.Max(visible.LastIndexOf('\n') + 1, 0);
-            if (until > shown) { OnText(visible[shown..until]); shown = until; }
+            if (until <= shown) return;
+            var part = visible[shown..until];
+            shown = until;
+            // One after the other, and not here: the screen may be busy, and the model must not wait for it.
+            _showing = _showing.ContinueWith(_ => { try { show(part); } catch (Exception e) when (e is not OutOfMemoryException) { /* a text that could not be shown stops nobody */ } }, TaskScheduler.Default);
         }
     }
+
+    Task _showing = Task.CompletedTask;
 
     static bool IsCircling(string text)
     {

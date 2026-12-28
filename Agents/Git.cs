@@ -104,14 +104,15 @@ sealed partial class Git(Workspace workspace)
         // Something that starts with a dash would be read as an option.
         if (target?.StartsWith('-') == true) throw new ToolException("That is not a valid file or commit.");
         string[] diff = ["--no-ext-diff", "--no-textconv", "--stat", "--patch"];
-        string[] files = target == null ? ["--", "."] : ["--", workspace.Relative(workspace.Resolve(target))];
+        // Only where the target is a file: for a commit it is a name that git knows, such as HEAD~2 or a hash.
+        string[] Files() => target == null ? ["--", "."] : ["--", workspace.Relative(workspace.Resolve(target))];
         var (code, output) = what.Trim().ToLowerInvariant() switch
         {
             "status" => await Run("status", "--short", "--branch"),
-            "diff" => await Run(["diff", "HEAD", .. diff, .. files]),
-            "log" => await Run(["log", "-25", "--date=short", "--format=%h %ad %an: %s", .. files]),
+            "diff" => await Run(["diff", "HEAD", .. diff, .. Files()]),
+            "log" => await Run(["log", "-25", "--date=short", "--format=%h %ad %an: %s", .. Files()]),
             "commit" => await Run(["show", .. diff, "--format=%H%n%an, %ad%n%n%B", target ?? "HEAD", "--"]),
-            "blame" when target != null => await Run(["blame", "--no-textconv", "--date=short", .. files]),
+            "blame" when target != null => await Run(["blame", "--no-textconv", "--date=short", .. Files()]),
             _ => throw new ToolException("Choose status, diff, log, commit or blame (with a file)."),
         };
         if (code != 0) throw new ToolException(output.Trim());

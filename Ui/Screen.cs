@@ -82,7 +82,14 @@ sealed partial class Screen
         if (!Interactive) return;
         Console.InputEncoding = Encoding.Unicode;
         Console.TreatControlCAsInput = true;
-        _timer = new Timer(_ => { try { lock (_lock) if (_page != null || _aside != null || Tasks().Any() && _panel == null || Environment.TickCount64 - _lastDraw > 500) Draw(); } catch (Exception e) when (e is not OutOfMemoryException) { /* this picture is skipped, the next one comes in a moment */ } }, null, 100, 100);
+        _timer = new Timer(_ =>
+        {
+            // When the screen is busy this picture is skipped. Waiting for it would let the pictures pile up behind a slow terminal.
+            if (!_lock.TryEnter()) return;
+            try { if (_page != null || _aside != null || Tasks().Any() && _panel == null || Environment.TickCount64 - _lastDraw > 500) Draw(); }
+            catch (Exception e) when (e is not OutOfMemoryException) { /* this picture is skipped, the next one comes in a moment */ }
+            finally { _lock.Exit(); }
+        }, null, 100, 100);
     }
 
     public void Close()
@@ -109,6 +116,16 @@ sealed partial class Screen
         var lead = tag == "" ? "" : plain ? $"[{tag}] " : $"{tag} │ ";
         if (plain) { lock (_lock) foreach (var (line, i) in text.Split('\n').Select((l, i) => (l, i))) Console.WriteLine((i == 0 ? lead : new string(' ', lead.Length)) + line); return; }
         Show(width => text.Split('\n').SelectMany(l => WrapIndented(l, width - lead.Length)).Select(l => $"{color}{lead}{l}{Color.Off}"));
+    }
+
+    /// <summary>Adds several lines at once, each in its own colour. The screen is drawn once for all of them.</summary>
+    public void PrintLines(string tag, IReadOnlyList<(string Text, string Color)> lines, int level = 0)
+    {
+        if (level > Level || lines.Count == 0) return;
+        if (Console.IsOutputRedirected) { foreach (var (text, color) in lines) Print(tag, text, color, level); return; }
+        var lead = tag == "" ? "" : $"{tag} │ ";
+        List<(string Text, string Color)> clean = [.. lines.Select(l => (Clean(l.Text).TrimEnd('\n'), l.Color))];
+        Show(width => clean.SelectMany(l => l.Text.Split('\n').SelectMany(t => WrapIndented(t, width - lead.Length)).Select(t => $"{l.Color}{lead}{t}{Color.Off}")));
     }
 
     /// <summary>Adds text in a frame.</summary>

@@ -36,7 +36,7 @@ static partial class CodeReader
     public static List<Symbol> Read(string text, string extension)
     {
         if (!Families.TryGetValue(extension, out var family)) return [];
-        text = text.ReplaceLineEndings("\n");
+        text = Workspace.Lines(text);   // the same lines as read_file counts
         // This ending is used by two languages.
         if (family == Family.Pawn && text.AsSpan(0, Math.Min(500, text.Length)).Contains("<?", StringComparison.Ordinal)) family = Family.Php;
         // Code that a program made or squeezed together tells nobody anything.

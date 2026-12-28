@@ -55,6 +55,14 @@ abstract partial class ChatFormat
         return (FirstCall(said) is >= 0 and var call ? said[..call] : said).Trim();
     }
 
+    /// <summary>How a reply that is still being written stands, found in one go: whether it is in a thought, the text for the user, and whether a call has begun.</summary>
+    public (bool Thinking, string Visible, bool Calls) SoFar(string reply, bool thinking)
+    {
+        var (said, inThought) = Split(reply, thinking);
+        var call = FirstCall(said);
+        return (inThought, (call >= 0 ? said[..call] : said).Trim(), call >= 0);
+    }
+
     int FirstCall(string text)
     {
         var first = -1;

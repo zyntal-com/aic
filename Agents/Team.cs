@@ -70,7 +70,8 @@ sealed partial class Team : IDisposable
     CancellationTokenSource? _answering;
     int _pending, _tasksBefore;
     bool _reminded;
-    string _lastGit = "";
+    int _refused;       // how often a task was refused in this turn, as it is being done already
+    string _lastGit = "", _lastSurroundings = "";
 
     public Activity Activity { get; } = new() { Doing = "" };
     public Agent Coordinator => _coordinator;
@@ -116,6 +117,14 @@ sealed partial class Team : IDisposable
                 return $"{_permissions.Mode} mode is on, not plan mode: the user already said what they want and expects the work itself, not a plan or a question whether to begin. Call start_task now for every part.";
             },
             OnNotice = text => screen.Print("", text, Color.Dim),
+            // It keeps asking for what is being done already. The report brings it back, so nothing is lost by stopping here.
+            EndNow = () =>
+            {
+                if (_refused < 2 || Tasks.All(t => t.IsOver)) return null;
+                const string waits = "The work is going on. You hear from me when it is finished.";
+                screen.Print("", waits, Color.Text);
+                return waits;
+            },
         };
         _side = new(() => new SideChat(engine, engine[options.ParallelTasks + 2], options, SideInstructions(),
             say => new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, null, "/btw", say).Reading(), Situation));
@@ -258,7 +267,7 @@ sealed partial class Team : IDisposable
             var first = System.Text.RegularExpressions.Regex.Matches(after ?? "", @"\d+").Select(m => int.Parse(m.Value)).Where(n => n > 0).Distinct().ToArray();
             if (first.FirstOrDefault(n => _tasks.All(t => t.Id != n)) is var unknown and not 0) throw new ToolException($"There is no task {unknown} to wait for. Start that one first.");
             task = new(_tasks.Count + 1, title, instructions, role, first, _options.ThinkingBudget(role.Name, thinking), new FileSession(_workspace, full => Claim(task, full)), territory);
-            if (Double(task) is { } same) throw new ToolException(same.IsOver
+            if (Double(task) is { } same && ++_refused > 0) throw new ToolException(same.IsOver
                 ? $"Not started: task {same.Id} ({same.Title}) just finished this kind of work on the same files. Its report comes as soon as you stop. End your turn now with one sentence, and decide after you have read it."
                 : $"Not started: task {same.Id} ({same.Title}) is already {(same.State == State.Running ? "busy with" : "waiting to work on")} {(same.Territory.IsEmpty ? "this" : same.Territory)}. If this is the same work, do nothing: end your turn now with one sentence, and the report will come. If it is more work on the same files, {(same.State == State.Running ? $"use tell_task {same.Id}, or start it with after: {same.Id}" : $"stop task {same.Id} and start one task that does both")}.");
             _tasks.Add(task);
@@ -350,11 +359,13 @@ sealed partial class Team : IDisposable
         void Detail(string text)
         {
             var lines = Shell.Shorten(text, 4000).Split('\n');
-            foreach (var line in lines.Take(40)) _screen.Print($"{task.Id}", line, line.StartsWith("+ ") ? Color.Good : line.StartsWith("- ") ? Color.Error : Color.Dim, 2);
-            if (lines.Length > 40) _screen.Print($"{task.Id}", $"… {lines.Length - 40} more lines, Tab shows them all", Color.Dim, 2);
+            List<(string, string)> shown = [.. lines.Take(40).Select(line => (line, line.StartsWith("+ ") ? Color.Good : line.StartsWith("- ") ? Color.Error : Color.Dim))];
+            if (lines.Length > 40) shown.Add(($"… {lines.Length - 40} more lines, Tab shows them all", Color.Dim));
+            _screen.PrintLines($"{task.Id}", shown, 2);
         }
         try
         {
+            await Docker.Known(task.Cancel.Token);
             var box = task.Toolbox = new Toolbox(task.Files, _permissions, _options, _library, _memory, _style, _git, _changelog, _map, _screen, $"Task {task.Id}", Report, Detail);
             var practices = _library.PracticesIn(task.Instructions + " " + task.Title);
             box.AlreadyKnows(practices);
@@ -442,7 +453,7 @@ sealed partial class Team : IDisposable
     }
 
     /// <summary>In a large project: what the rest leans on.</summary>
-    string Core() => _map.Works && _map.Core(25) is { Length: > 0 } core ? $"\n\nUsed the most in this project (find_code tells more):\n{core}" : "";
+    string Core() => _map.Core(25) is { Length: > 0 } core ? $"\n\nUsed the most in this project (find_code tells more):\n{core}" : "";
 
     // Style sheets and texts cannot be run, and neither can code without its program.
     static bool NeedsTest(string file) => !(file.EndsWith(".php", StringComparison.OrdinalIgnoreCase) && Shell.Find("php") == null) && Path.GetExtension(file).ToLowerInvariant() is not (".md" or ".txt" or ".css" or ".scss" or ".html" or ".json" or ".xml" or ".svg" or ".yml" or ".yaml" or ".gitignore" or ".editorconfig" or "");
@@ -452,7 +463,7 @@ sealed partial class Team : IDisposable
 
         # Your surroundings
         - Windows 11. Commands run in {(Shell.Program.EndsWith("pwsh.exe", StringComparison.OrdinalIgnoreCase) ? "PowerShell 7" : "Windows PowerShell 5.1, which has no && and no ternary operator")}, in the project folder {_workspace.Root}. All paths are relative to it.
-        - Installed: {string.Join(", ", Known.Where(p => Shell.Find(p) != null))}. Not installed: {string.Join(", ", Known.Where(p => Shell.Find(p) == null))}. Do not install anything yourself. {Docker.Advice}
+        - {Surroundings} Do not install anything yourself, and do not look for programs elsewhere on this PC.
         - Others may be working in the same project at the same time. Only change the files that belong to your task{(task.Territory.IsEmpty ? "" : $": {task.Territory}")}. {string.Concat(Tasks.Where(t => t != task && t.State == State.Running && t.CanWrite).Select(t => $"Task {t.Id} ({t.Title}) has {t.Territory} now. "))}If a build fails because of a file that is not yours, wait a moment and try again; do not repair it.
         - {(_git.IsRepository ? "This is a git repository. Use look_in_git to see why code is the way it is, or what changed. Do not commit, switch branches or throw changes away; the user does that." : "This project has no git repository.")}
         - Today is {DateTime.Now:d MMMM yyyy}.
@@ -472,6 +483,9 @@ sealed partial class Team : IDisposable
     /// <summary>A tested beginning for this task, as long as nothing of it is in the project yet.</summary>
     Document? StarterOf(WorkItem task) => task.CanWrite && _library.StarterFor(_looking.UserSaid) is { } starter
         && _workspace.Files().Take(10).Count() < 10 && !Directory.GetFiles(starter.Folder).Any(f => _workspace.Files(Path.GetFileName(f)).Any()) ? starter : null;
+
+    /// <summary>What can be used on this PC. Known to the app, so nobody has to look for it.</summary>
+    static string Surroundings => $"Installed: {string.Join(", ", Known.Where(p => Shell.Find(p) != null))}. Not installed: {string.Join(", ", Known.Where(p => Shell.Find(p) == null))}. {(Docker.Advice is { Length: > 0 } docker ? docker : "Docker cannot be used now.")}";
 
     static readonly string[] Known = ["dotnet", "php", "composer", "node", "npm", "python", "git"];
 
@@ -550,6 +564,8 @@ sealed partial class Team : IDisposable
         if (said == "" && news.Length == 0) return;
         var message = new StringBuilder($"[Mode: {_permissions.Mode switch { Mode.Plan => "plan, so only study and plan", var m when _onlyLook => $"{m.ToString().ToLowerInvariant()}, but the user wants you to only look: find it out, answer yourself, and change nothing", var m => $"{m.ToString().ToLowerInvariant()}, so start the work at once" }}]");
         if (await _git.Summary() is var git && git != _lastGit) message.Append(' ').Append(_lastGit = git);
+        // Told once, and again when Docker was started in the meantime.
+        if (Surroundings is var here && here != _lastSurroundings) message.Append($"\n[This PC: {_lastSurroundings = here} Never start a task to find this out.]\n");
         if (busy.Length > 0) message.Append($" [Busy: {string.Join("; ", busy.Select(t => $"task {t.Id}, {t.Title}{(t.Territory.IsEmpty ? "" : $" ({t.Territory})")}"))}]");
         foreach (var task in news)
         {
@@ -561,7 +577,7 @@ sealed partial class Team : IDisposable
         message.Append(said != "" ? $"\n\nThe user says:\n{said}" : "\n\nTell the user the outcome.");
         using var answering = _answering = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         // After a report there is nothing to start, so only a message from the user counts.
-        (_tasksBefore, _reminded) = (Tasks.Length, said == "");
+        (_tasksBefore, _reminded, _refused) = (Tasks.Length, said == "", 0);
         try
         {
             var answer = await _coordinator.Run(message.ToString(), answering.Token);
