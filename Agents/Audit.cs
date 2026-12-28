@@ -126,7 +126,7 @@ sealed partial class Audit(string target, string scope, string model)
 
             {DateTime.Now:yyyy-MM-dd HH:mm} · {(scope == "" ? "the whole project" : scope)} · model {model} · {high} high, {medium} medium, {low} low
 
-            Made by aic with a language model on this PC. It read the code, but it can be wrong: check a finding before you act on it.
+            Made by aic with a language model. It read the code, but it can be wrong: check a finding before you act on it.
 
             {Unfenced().Replace(report.Trim(), "").Trim()}{doubts}
 

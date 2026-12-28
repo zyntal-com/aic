@@ -4,6 +4,12 @@ All notable changes to this project are written down in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-28
+
+### Fixed
+- The coordinator gets the reports of the workers whole. Longer ones, such as those of an audit, were cut in the middle, and it had to read the code again or missed what was in there.
+- The report of `/audit` no longer says that the model ran on this PC when it was an online one.
+
 ## [0.3.0] - 2026-12-28
 
 aic can now also work with online models, for everybody or only for some roles. It still runs on your own graphics card unless you choose otherwise, and asks before your code goes anywhere.
