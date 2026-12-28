@@ -116,11 +116,32 @@ sealed partial class Audit(string target, string scope, string model)
         return (counts["high"], counts["medium"], counts["low"]);
     }
 
+    static readonly HashSet<string> NoText = new([".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".zip", ".gz", ".7z", ".dll", ".exe", ".pdb", ".so", ".db", ".sqlite", ".snk", ".mp3", ".mp4", ".wav", ".bin", ".gguf", ".map", ".lock", ".log"], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>What was really opened, counted by aic itself: a small model says that it read everything.</summary>
+    /// <param name="opened">Every file that somebody read during the audit, as full paths.</param>
+    /// <param name="broken">The tasks that did not end well, with the reason.</param>
+    public static string Counted(Workspace workspace, string scope, IEnumerable<string> opened, IReadOnlyList<string> broken)
+    {
+        var part = scope.Trim().Trim('"', '`').Replace('\\', '/').Trim('/');
+        var files = workspace.Infos().Where(f => f.Length > 0 && !NoText.Contains(f.Extension) && f.Name is not ("package-lock.json" or "yarn.lock" or "pnpm-lock.yaml")).Select(f => workspace.Relative(f.FullName)).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        var inPart = part == "" ? files : [.. files.Where(f => f.Equals(part, StringComparison.OrdinalIgnoreCase) || f.StartsWith(part + "/", StringComparison.OrdinalIgnoreCase))];
+        var seen = opened.Select(workspace.Relative).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var left = inPart.Where(f => !seen.Contains(f)).ToList();
+        // The user can name a subject instead of a place. Then nobody knows which files belong to it.
+        var lines = inPart.Count == 0 ? $"- {seen.Count} files were opened."
+            : left.Count == 0 ? $"- All {inPart.Count} text files were opened."
+            : $"- {inPart.Count - left.Count} of {inPart.Count} text files were opened. Not opened: {string.Join(", ", left.Take(40).Select(f => $"`{f}`"))}{(left.Count > 40 ? $" and {left.Count - 40} more" : "")}.";
+        return $"## Counted by aic\nThis part is not written by the model.\n{lines}{string.Concat(broken.Select(b => $"\n- {b}"))}";
+    }
+
     /// <summary>The report as it is kept: with a head that the program knows better than the model.</summary>
-    public string Finished(string report, Workspace workspace, IReadOnlyList<string> notChecked)
+    public string Finished(string report, Workspace workspace, IReadOnlyList<string> notChecked, string counted = "")
     {
         var (high, medium, low) = Count(report);
         var doubts = notChecked.Count == 0 ? "" : $"\n\n## Not checked\nThese places are named above, but they are not in the project. Read the findings that name them with care.\n{string.Concat(notChecked.Select(p => $"- {p}\n"))}";
+        // "Nothing." is easily said. What was opened is known here, and stands below.
+        if (counted != "") report = NothingLeft().Replace(report, "");
         return $"""
             # Audit of {Path.GetFileName(workspace.Root)}
 
@@ -128,7 +149,7 @@ sealed partial class Audit(string target, string scope, string model)
 
             Made by aic with a language model. It read the code, but it can be wrong: check a finding before you act on it.
 
-            {Unfenced().Replace(report.Trim(), "").Trim()}{doubts}
+            {Unfenced().Replace(report.Trim(), "").Trim()}{doubts}{(counted == "" ? "" : $"\n\n{counted}")}
 
             """;
     }
@@ -136,6 +157,8 @@ sealed partial class Audit(string target, string scope, string model)
     // A file with a line, in the way the report is asked to write it. A version such as 1.2:3 or a time is none.
     [GeneratedRegex(@"`(?<file>[\w./\\\-]+\.[A-Za-z]\w*):(?<line>\d+)(?:-\d+)?`")]
     private static partial Regex Places();
+    [GeneratedRegex(@"\n## Not looked at\s*\n+\s*-?\s*(?:Nothing|None)\.?\s*(?=\n## |\z|\n```)", RegexOptions.IgnoreCase)]
+    private static partial Regex NothingLeft();
     // Some models put the whole report in a block of code.
     [GeneratedRegex(@"^```(?:markdown|md)?\s*\n|\n```\s*$")]
     private static partial Regex Unfenced();

@@ -61,6 +61,7 @@ sealed partial class Team : IDisposable
     readonly NoteTaker _notes;
     readonly Agent _coordinator;
     readonly Toolbox _looking;
+    readonly FileSession _lookingAt;
     readonly List<WorkItem> _tasks = [];
     readonly Stack<int> _freeLanes = [];
     readonly Channel<string> _inbox = Channel.CreateUnbounded<string>();
@@ -106,7 +107,7 @@ sealed partial class Team : IDisposable
         }
         for (var i = options.ParallelTasks; i >= 1; i--) _freeLanes.Push(i);
         _notes = new NoteTaker(seats.For("", options.ParallelTasks + 1), memory);
-        var looking = _looking = new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, screen, "The coordinator", text => screen.Print("", text, Color.Dim, 1));
+        var looking = _looking = new Toolbox(_lookingAt = new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, screen, "The coordinator", text => screen.Print("", text, Color.Dim, 1));
         var leads = seats.For("coordinator", 0);
         _coordinator = new Agent(leads, CoordinatorInstructions(session.Recall()), [.. looking.Reading(), .. CoordinatorTools(), .. McpTools("The coordinator", "", Color.Dim, onlyLooking: true)], Activity)
         {
@@ -351,8 +352,11 @@ sealed partial class Team : IDisposable
         }
         try
         {
+            var auditors = Tasks.Skip(_tasksBeforeAudit).ToList();
+            var counted = Audit.Counted(_workspace, audit.Scope, auditors.SelectMany(t => t.Files.Seen).Concat(_lookingAt.Seen),
+                [.. auditors.Where(t => t.State != State.Done).Select(t => $"The task \"{t.Title}\" did not end well, so its part may be missing here: {Outcome(t.State, t.Report, false) switch { ("failed", var why) => why, var (word, _) => word }}")]);
             Directory.CreateDirectory(Path.GetDirectoryName(audit.Target)!);
-            File.WriteAllText(audit.Target, audit.Finished(report, _workspace, wrong));
+            File.WriteAllText(audit.Target, audit.Finished(report, _workspace, wrong, counted));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException) { throw new ToolException($"The report could not be saved as {audit.Target}: {e.Message} Tell the user, and give the report in your answer instead."); }
         Auditing = null;
@@ -556,7 +560,8 @@ sealed partial class Team : IDisposable
             if (task.Agent != null) _session.SaveLog(task.Id, task.Agent.Log);
             await seat.Clear();   // gives its context to the others
             var changed = task.Files.Changed.ToList();
-            _screen.PrintBox($"{task.Id} · {task.State.ToString().ToLowerInvariant()} in {task.Clock.Elapsed:m\\:ss}", $"{task.Title}{(changed.Count > 0 ? $"\nchanged: {string.Join(", ", changed)}" : "")}", task.State == State.Done ? Color.Good : Color.Error);
+            var (word, why) = Outcome(task.State, task.Report, changed.Count > 0);
+            _screen.PrintBox($"{task.Id} · {word} in {task.Clock.Elapsed:m\\:ss}", $"{task.Title}{(why == "" ? "" : $"\n{why}")}{(changed.Count > 0 ? $"\nchanged: {string.Join(", ", changed)}" : "")}", task.State == State.Done ? Color.Good : word == "stopped early" ? Color.Warning : Color.Error);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { Report($"Something could not be kept of this task: {e.Message}"); }
         finally
@@ -571,6 +576,15 @@ sealed partial class Team : IDisposable
             try { box.CleanUp(); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Report($"Could not remove a temporary file: {e.Message}"); }
         }
+    }
+
+    /// <summary>How a task ended, in words for the user, and why when it did not end well.</summary>
+    internal static (string Word, string Why) Outcome(State state, string report, bool changed)
+    {
+        if (state != State.Failed) return (state.ToString().ToLowerInvariant(), "");
+        var why = Shell.Shorten(report.StartsWith("Failed: ") ? report[8..].Split('\n')[0] : report.Split('\n')[0], 300);
+        // Stopped by aic after it had made something. That is often complete, so it is no plain failure.
+        return changed && System.Text.RegularExpressions.Regex.IsMatch(why, "^It (got stuck|did not finish)") ? ("stopped early", $"{why.Replace(" Its own report:", "")} What it made is kept: look whether it is complete.") : ("failed", why);
     }
 
     /// <summary>In a large project: what the rest leans on.</summary>
@@ -635,7 +649,7 @@ sealed partial class Team : IDisposable
     private static partial System.Text.RegularExpressions.Regex OnlyLook();
     volatile bool _onlyLook;
 
-    static string WithoutMarks(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"^\s*\[(mode|git|busy|(plan|build|auto) mode)\b[^\]\n]*\] ?", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);
+    static string WithoutMarks(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"^\s*\[(mode|git|busy|(plan|build|auto)( mode)?)\b[^\]\n]*\] ?", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);
 
     /// <summary>True for an answer that promises work or asks for a go-ahead, instead of doing it.</summary>
     public static bool OnlyAnnounces(string answer) => System.Text.RegularExpressions.Regex.IsMatch(answer,
@@ -700,7 +714,7 @@ sealed partial class Team : IDisposable
         if (busy.Length > 0) message.Append($" [Busy: {string.Join("; ", busy.Select(t => $"task {t.Id}, {t.Title}{(t.Territory.IsEmpty ? "" : $" ({t.Territory})")}"))}]");
         foreach (var task in news)
         {
-            message.Append($"\n\nReport of task {task.Id} ({task.Title}): {task.State}\n{Shell.Shorten(task.Report, ReportRoom(_seats.ContextOf("coordinator"), news.Length))}\nChanged files: {(task.Files.Changed.Any() ? string.Join(", ", task.Files.Changed) : "none")}");
+            message.Append($"\n\nReport of task {task.Id} ({task.Title}): {task.State}\n{Shell.Shorten(task.Report, ReportRoom(_seats.ContextOf("coordinator"), news.Length))}{(task.State == State.Failed ? "\n(This task did not end well. Say that to the user first, and why. What the worker says about its own work was not checked: look at the changed files before you call something done.)" : "")}\nChanged files: {(task.Files.Changed.Any() ? string.Join(", ", task.Files.Changed) : "none")}");
             _session.Log($"Report of task {task.Id}: {task.State}", Shell.Shorten(task.Report, 12000));
         }
         // Behind the rest, and never by changing what it read at the start: that would cost the whole conversation again.

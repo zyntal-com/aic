@@ -5,6 +5,7 @@
     {
       "key": "commentLanguage",
       "label": "Language of comments",
+      "recommended": "English",
       "choices": [
         {
           "name": "free"
@@ -26,6 +27,7 @@
     {
       "key": "comments",
       "label": "How many comments",
+      "recommended": "why only",
       "choices": [
         {
           "name": "free"
@@ -47,6 +49,7 @@
     {
       "key": "tests",
       "label": "Tests",
+      "recommended": "always",
       "choices": [
         {
           "name": "free"
@@ -64,6 +67,7 @@
     {
       "key": "functions",
       "label": "Length of functions",
+      "recommended": "short",
       "choices": [
         {
           "name": "free"
@@ -81,6 +85,7 @@
     {
       "key": "dependencies",
       "label": "New packages",
+      "recommended": "only when needed",
       "choices": [
         {
           "name": "free"

@@ -9,6 +9,7 @@
     {
       "key": "colours",
       "label": "Colours",
+      "recommended": "hex",
       "choices": [
         {
           "name": "free"
@@ -36,6 +37,7 @@
     {
       "key": "variables",
       "label": "Variables",
+      "recommended": "for all colours",
       "choices": [
         {
           "name": "free"
@@ -52,6 +54,7 @@
     {
       "key": "names",
       "label": "Names of classes",
+      "recommended": "kebab-case",
       "choices": [
         {
           "name": "free"
@@ -73,6 +76,7 @@
     {
       "key": "nesting",
       "label": "Nesting",
+      "recommended": "yes",
       "choices": [
         {
           "name": "free"
@@ -90,6 +94,7 @@
     {
       "key": "order",
       "label": "Order of properties",
+      "recommended": "by kind",
       "choices": [
         {
           "name": "free"
@@ -107,6 +112,7 @@
     {
       "key": "important",
       "label": "!important",
+      "recommended": "never",
       "choices": [
         {
           "name": "free"
@@ -123,6 +129,7 @@
     {
       "key": "sections",
       "label": "Comments per section",
+      "recommended": "yes",
       "choices": [
         {
           "name": "free"
@@ -136,6 +143,7 @@
     {
       "key": "indent",
       "label": "Indentation",
+      "recommended": "2 spaces",
       "choices": [
         {
           "name": "free"

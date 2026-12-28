@@ -85,8 +85,8 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
         ]),
         new("Style",
         [
-            new("Where it counts", [new("Save choices for", "A choice for this project goes before the one for all projects.", () => _styleHere ? "this project" : "all projects", v => _styleHere = v == "this project", [("all projects", ""), ("this project", "")])]),
-            .. style.All().Select(l => new SettingGroup(l.Title, [.. l.Options.Select(o => Style(l, o))])),
+            new("Where it counts", [new("Save choices for", "A choice for this project goes before the one for all projects.", () => _styleHere ? "this project" : "all projects", v => _styleHere = v == "this project", [("all projects", ""), ("this project", "")]), AllAtOnce("All languages at once", style.All())]),
+            .. style.All().Select(l => new SettingGroup(l.Title, [AllAtOnce("All at once", [l]), .. l.Options.Select(o => Style(l, o))])),
         ]),
         new("Git & docs",
         [
@@ -190,6 +190,22 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
         var p = Property(nameof(Options.Permissions));
         return new(kind switch { "edit" => "Change files", "command" => "Run commands", "web" => "Read web pages", "mcp" => "Use MCP tools", _ => kind }, About(p),
             () => options.Permissions[kind], v => Save(() => options.Permissions[kind] = v), [("allow", ""), ("ask", ""), ("deny", "")]);
+    }
+
+    /// <summary>One row that sets every choice of these languages.</summary>
+    Setting AllAtOnce(string label, List<StyleGuide.Language> languages)
+    {
+        var usual = languages.Count > 1 ? "what is usual in every language" : string.Join(", ", languages[0].Options.Where(o => o.Recommended != null).Select(o => $"{o.Label}: {o.Recommended}"));
+        return new(label, $"Sets everything below in one go. You can change single ones afterwards. Recommended means {usual}.", () => style.Standing(languages), how =>
+        {
+            foreach (var language in languages) style.SetAll(language, how, _styleHere);
+            onChange();
+        },
+        [
+            (StyleGuide.Usual, $"sets all of them: {usual}"),
+            (StyleGuide.Rest, "keeps what you chose, and only sets the ones that are free"),
+            (StyleGuide.Free, "takes all choices away: the agents follow the style of the project"),
+        ]) { AsList = true };
     }
 
     Setting Style(StyleGuide.Language language, StyleGuide.Option option) =>

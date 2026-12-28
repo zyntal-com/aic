@@ -1809,6 +1809,68 @@ public sealed class Tests : IDisposable
         Assert.True(Toolbox.IsAbout("The total is wrong, see src/Shop.cs.", "src/Shop.cs"));
     }
 
+    [Fact]
+    public void An_audit_counts_itself_what_was_opened()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "src"));
+        foreach (var name in (string[])["src/a.cs", "src/b.cs", "readme.md", "logo.png"]) File.WriteAllText(Path.Combine(_root, name), "x");
+        var workspace = new Workspace(_root);
+        var files = new FileSession(workspace);
+        files.Read(Path.Combine(_root, "src", "a.cs"));
+        var counted = Audit.Counted(workspace, "", files.Seen, ["The task \"B\" did not end well."]);
+        Assert.Contains("1 of 3 text files were opened. Not opened: `readme.md`, `src/b.cs`.", counted);
+        Assert.Contains("- The task \"B\"", counted);
+        Assert.Contains("1 of 2 text files", Audit.Counted(workspace, "src\\", files.Seen, []));
+        Assert.Contains("All 1 text files", Audit.Counted(workspace, "src/a.cs", files.Seen, []));
+        Assert.Contains("1 files were opened", Audit.Counted(workspace, "the login", files.Seen, []));
+        var audit = new Audit("x.md", "", "m");
+        var text = audit.Finished("## High\nNone.\n\n## Not looked at\nNothing.", workspace, [], counted);
+        Assert.DoesNotContain("Nothing.", text);
+        Assert.Contains("## Counted by aic", text);
+        // What the model does tell stays.
+        Assert.Contains("- images: no text", audit.Finished("## High\nNone.\n\n## Not looked at\n- images: no text", workspace, [], counted));
+
+        var circle = new Circle();
+        ToolCall Search(string pattern) => new("search", new() { ["pattern"] = pattern });
+        for (var i = 1; i <= 5; i++) Assert.Equal(i, circle.Empty(Search($"x{i}"), "Nothing found."));
+        Assert.Equal(0, circle.Empty(Search("y"), "a.cs:1: y"));
+    }
+
+    [Fact]
+    public void A_task_says_how_it_ended()
+    {
+        const string stuck = "Failed: It got stuck, repeating the same step. Its own report:\nAll done.";
+        Assert.Equal(("done", ""), Team.Outcome(State.Done, "Fine.", true));
+        Assert.Equal(("stopped early", "It got stuck, repeating the same step. What it made is kept: look whether it is complete."), Team.Outcome(State.Failed, stuck, true));
+        Assert.Equal("failed", Team.Outcome(State.Failed, stuck, false).Word);
+        Assert.Equal(("failed", "There is no server."), Team.Outcome(State.Failed, "Failed: There is no server.", true));
+        Assert.Equal("stopped", Team.Outcome(State.Stopped, "Stopped by the user before it was finished.", true).Word);
+    }
+
+    [Fact]
+    public void A_whole_style_is_chosen_in_one_go()
+    {
+        var style = new StyleGuide(new Workspace(_root), withUser: false);
+        var css = style.All().Single(l => l.Name == "css");
+        string Of(string key) => style.Chosen(css, css.Options.Single(o => o.Key == key)).Name;
+        Assert.Equal("free", style.Standing([css]));
+        style.Set(css, css.Options.Single(o => o.Key == "colours"), "hsl", here: true);
+        Assert.Equal($"1 of {css.Options.Count} chosen", style.Standing([css]));
+        // What was chosen stays, and then nothing is free any more.
+        style.SetAll(css, StyleGuide.Rest, here: true);
+        Assert.Equal("hsl", Of("colours"));
+        Assert.All(css.Options, o => Assert.NotEqual("free", style.Chosen(css, o).Name));
+        style.SetAll(css, StyleGuide.Usual, here: true);
+        Assert.Equal(("hex", "recommended"), (Of("colours"), style.Standing([css])));
+        Assert.Contains("Write colours as #rrggbb.", style.Rules("css"));
+        // Another language is not touched.
+        Assert.Equal("free", style.Standing([style.All().Single(l => l.Name == "php")]));
+        style.SetAll(css, StyleGuide.Free, here: true);
+        Assert.Equal(("free", ""), (style.Standing([css]), style.Rules("css")));
+        // Every recommendation is one of the choices, and none of ours is forgotten.
+        Assert.All(style.All().SelectMany(l => l.Options), o => Assert.Contains(o.Choices.Skip(1), c => c.Name == o.Recommended));
+    }
+
     // ---- The languages of other models ----
 
     static string Text(IEnumerable<Part> parts) => string.Concat(parts.Select(p => p.Text));

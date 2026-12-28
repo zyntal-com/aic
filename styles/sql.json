@@ -7,6 +7,7 @@
     {
       "key": "keywords",
       "label": "Keywords",
+      "recommended": "UPPERCASE",
       "choices": [
         {
           "name": "free"
@@ -30,6 +31,7 @@
     {
       "key": "names",
       "label": "Names",
+      "recommended": "snake_case",
       "choices": [
         {
           "name": "free"
@@ -47,6 +49,7 @@
     {
       "key": "tables",
       "label": "Names of tables",
+      "recommended": "plural",
       "choices": [
         {
           "name": "free"
@@ -64,6 +67,7 @@
     {
       "key": "star",
       "label": "SELECT *",
+      "recommended": "never",
       "choices": [
         {
           "name": "free"

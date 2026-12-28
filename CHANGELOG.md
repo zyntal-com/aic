@@ -4,6 +4,17 @@ All notable changes to this project are written down in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-28
+
+### Added
+- "All at once" in the style settings sets every choice of a language, or of all languages: to what is recommended, only the ones that are still free, or all free.
+
+### Fixed
+- The report of an audit says itself how many files were opened, which ones were not, and which tasks did not end well. Before, it believed a model that said it had looked at everything.
+- A worker whose searches find nothing several times in a row is told to read the file instead.
+- A task that did not end well says why. One that was stopped after it had made its files is called "stopped early", and the coordinator tells you so instead of calling it finished.
+- A worker that writes a file twice with the same content is told that it is done with that file. Before, it was told to look at its last test, which sent small models round in circles.
+
 ## [0.3.1] - 2026-12-28
 
 ### Fixed
