@@ -44,7 +44,7 @@ static partial class CodeReader
         var bare = Mask(text, family);
         var starts = new List<int> { 0 };
         for (var i = 0; i < text.Length; i++) if (text[i] == '\n') starts.Add(i + 1);
-        int LineOf(int at) => starts.BinarySearch(at) is >= 0 and var exact ? exact + 1 : ~starts.BinarySearch(at);
+        int LineOf(int at) => starts.BinarySearch(at) is var found && found >= 0 ? found + 1 : ~found;
         return family == Family.Python ? ReadPython(text, bare, starts) : ReadBraces(text, bare, family, LineOf);
     }
 

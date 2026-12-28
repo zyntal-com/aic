@@ -166,7 +166,15 @@ sealed partial class SystemStats : IDisposable
         {
             using var cards = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
             foreach (var name in cards?.GetSubKeyNames().Where(n => n.Length == 4) ?? [])
-                using (var card = cards!.OpenSubKey(name)) if (card?.GetValue("HardwareInformation.qwMemorySize") is long size) most = Math.Max(most, size);
+                using (var card = cards!.OpenSubKey(name)) most = Math.Max(most, card?.GetValue("HardwareInformation.qwMemorySize") switch
+                {
+                    long size => size,
+                    // Some drivers write the same number in another form.
+                    byte[] { Length: 8 } bytes => BitConverter.ToInt64(bytes),
+                    byte[] { Length: 4 } bytes => BitConverter.ToUInt32(bytes),
+                    int size => (uint)size,
+                    _ => 0,
+                });
         }
         catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException) { /* then without a percentage */ }
         return most;

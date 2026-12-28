@@ -25,13 +25,14 @@ sealed class LongTermMemory(Workspace workspace, bool withUser = true)
     public List<(string Text, bool Project)> All { get { lock (_lock) return [.. (withUser ? Read(UserFile) : []).Select(t => (t, false)), .. Read(ProjectFile).Select(t => (t, true))]; } }
 
     /// <returns>False when it was already known.</returns>
-    public bool Add(string text, bool project, int? replaces = null)
+    /// <param name="replaces">The words of what this comes instead of. Not its number, which may have moved in the meantime.</param>
+    public bool Add(string text, bool project, string? replaces = null)
     {
         text = Regex.Replace(text, @"\s+", " ").Trim().TrimStart('-', ' ');
         if (text.Length is < 4 or > 400) return false;
         lock (_lock)
         {
-            if (replaces is { } number) Forget(number);
+            if (replaces != null) Forget(replaces);
             else if (All.Any(m => Alike(m.Text, text))) return false;
             var file = project ? ProjectFile : UserFile;
             Save(file, [.. Read(file).TakeLast(Most - 1), text]);
@@ -144,7 +145,7 @@ sealed class NoteTaker(ModelEngine engine, Lane lane, LongTermMemory memory)
                 if (Regex.Match(m.Groups[5].Value, "^`(.+)` in (\\.[a-z]+)") is { Success: true } avoid && Regex.IsMatch(said, $@"(?<!\w){Regex.Escape(avoid.Groups[1].Value)}(?!\w)")) wish += $" [avoid {avoid.Value}]";
                 int? old = replaces >= 1 && replaces <= known.Count && learned.Count == 0 ? replaces : null;
                 // Said too when something else makes place for it: a small model may point at the wrong one.
-                if (memory.Add(wish, m.Groups[1].Value == "project", old)) learned.Add(old is { } number ? $"{wish}  (instead of: {known[number - 1].Text})" : wish);
+                if (memory.Add(wish, m.Groups[1].Value == "project", old is { } at ? known[at - 1].Text : null)) learned.Add(old is { } number ? $"{wish}  (instead of: {known[number - 1].Text})" : wish);
             }
             return learned;
         }

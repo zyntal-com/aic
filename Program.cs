@@ -21,7 +21,7 @@ if (Has("--update"))
         await Updater.Install(version, Console.WriteLine);
         return 0;
     }
-    catch (Exception e) when (e is HttpRequestException or IOException or InvalidOperationException or OperationCanceledException or UnauthorizedAccessException) { Console.Error.WriteLine(e.Message); return 2; }
+    catch (Exception e) when (e is HttpRequestException or IOException or InvalidOperationException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { Console.Error.WriteLine(e.Message); return 2; }
 
 if (Has("--help") || Has("-h"))
 {
@@ -45,8 +45,10 @@ try
     var options = Options.Load();
     if (Value("--model") is { } model) options.UseForNow(model);
     if (options.Problem != "" && Value("-p") != null) Console.Error.WriteLine(options.Problem);
-    string[] withValue = ["-p", "--model", "--bench", "--needle", "--resume"];
-    var folder = args.Where((a, i) => !a.StartsWith('-') && (i == 0 || !withValue.Contains(args[i - 1]))).FirstOrDefault() ?? Environment.CurrentDirectory;
+    string[] withValue = ["-p", "--model", "--bench", "--needle"];
+    // After --resume comes the name of a conversation, or nothing: then a folder there is the folder to start in.
+    var resume = Value("--resume") is { } named && !Directory.Exists(named) ? named : null;
+    var folder = args.Where((a, i) => !a.StartsWith('-') && (i == 0 || !withValue.Contains(args[i - 1]) && !(args[i - 1] == "--resume" && a == resume))).FirstOrDefault() ?? Environment.CurrentDirectory;
     if (!Directory.Exists(folder)) { Console.Error.WriteLine($"There is no folder {folder}."); return 2; }
 
     var moved = DataFolders.MoveFromTemp(options);
@@ -56,7 +58,7 @@ try
     if (Has("--needle")) return await Bench.Needle(options, int.TryParse(Value("--needle"), out var tokens) ? tokens : 240000);
 
     using var app = new App(options, folder, interactive: Value("-p") == null) { News = moved };
-    return Value("-p") is { } request ? await app.RunOnce(request, Has("--auto"), Has("--plan")) : await app.Run(Has("--resume") || Has("-c"), Value("--resume"));
+    return Value("-p") is { } request ? await app.RunOnce(request, Has("--auto"), Has("--plan")) : await app.Run(Has("--resume") || Has("-c"), resume);
 }
 catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException or LLama.Exceptions.RuntimeError or LLama.Exceptions.LoadWeightsFailedException)
 {

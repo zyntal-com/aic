@@ -205,11 +205,16 @@ sealed class ModelEngine : IDisposable
             if (_closing) return Task.CompletedTask;
             _chores.Enqueue(() =>
             {
-                if (lane.Work is { } work) Finish(lane, work, StopReason.Stopped);
-                _context.NativeHandle.MemorySequenceRemove((LLamaSeqId)lane.Id, -1, -1);
-                lane.Tokens.Clear();
-                (lane.Read, lane.MakesRoomSince) = (0, 0);
-                done.SetResult();
+                // Whoever waits for this always hears how it went.
+                try
+                {
+                    if (lane.Work is { } work) Finish(lane, work, StopReason.Stopped);
+                    _context.NativeHandle.MemorySequenceRemove((LLamaSeqId)lane.Id, -1, -1);
+                    lane.Tokens.Clear();
+                    (lane.Read, lane.MakesRoomSince) = (0, 0);
+                    done.TrySetResult();
+                }
+                catch (Exception e) { done.TrySetException(e); }
             });
             Monitor.PulseAll(_gate);
         }
@@ -266,7 +271,9 @@ sealed class ModelEngine : IDisposable
             lock (_gate)
             {
                 while (!_closing && _chores.Count == 0 && _lanes.All(l => l.Work == null)) Monitor.Wait(_gate);
-                while (_chores.TryDequeue(out var chore)) chore();
+                while (_chores.TryDequeue(out var chore))
+                    // One that goes wrong must not end this thread: every conversation would wait for ever.
+                    try { chore(); } catch (Exception e) { lock (LogLock) LoadLog.Add($"A chore failed: {e.Message}\n"); }
                 if (_closing) break;
                 active = [.. _lanes.Where(l => l.Work != null)];
             }

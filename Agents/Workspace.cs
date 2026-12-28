@@ -12,6 +12,9 @@ sealed class Workspace(string root)
 {
     public string Root { get; } = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
 
+    // A whole disk keeps its backslash, as "C:" alone means something else.
+    string Inside => Root.EndsWith('\\') ? Root : Root + "\\";
+
     static readonly HashSet<string> Skipped = new(StringComparer.OrdinalIgnoreCase) { ".git", ".vs", ".idea", ".svn", ".aicoding", "node_modules", "bin", "obj", "vendor", "dist", "__pycache__", ".venv", "venv", ".next", ".nuget", "TestResults" };
 
     public string DataFolder => Path.Combine(Root, ".aicoding");
@@ -33,16 +36,36 @@ sealed class Workspace(string root)
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { throw new ToolException($"\"{path}\" is not a valid path."); }
         if (!IsInside(full)) throw new ToolException($"{path} is outside the project folder. Use a path relative to {Root}.");
         for (var part = full; part.Length > Root.Length; part = Path.GetDirectoryName(part)!)
-            if ((File.Exists(part) || Directory.Exists(part)) && File.ResolveLinkTarget(part, returnFinalTarget: true) is { } target && !IsInside(target.FullName))
-                throw new ToolException($"{path} is a link to somewhere outside the project folder.");
+            if (LeadsOutside(part)) throw new ToolException($"{path} is a link to somewhere outside the project folder.");
 // After the letter of the disk, a colon means a hidden part of a file or folder. No project needs that, and it is a way around the names below.
         if (full.IndexOf(':', 2) >= 0) throw new ToolException($"\"{path}\" is not a valid path.");
         // At any depth, as a project may hold other repositories, and also by the short name that Windows gives them.
-        if (forWriting && Relative(full).Split('/').Any(p => Regex.IsMatch(p, @"^(\.git|\.aicoding|git~\d+|aicodi~\d+)$", RegexOptions.IgnoreCase))) throw new ToolException($"{path} is off limits.");
+        if (forWriting && Relative(full).Split('/').Any(p => Regex.IsMatch(p.TrimEnd('.', ' '), @"^(\.git|\.aicoding|git~\d+|aicodi~\d+)$", RegexOptions.IgnoreCase))) throw new ToolException($"{path} is off limits.");
         return full;
     }
 
-    bool IsInside(string full) => full.Equals(Root, StringComparison.OrdinalIgnoreCase) || full.StartsWith(Root + "\\", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether this is a link that ends outside the project. Also one whose end is not there yet: writing through it would make it.</summary>
+    bool LeadsOutside(string part)
+    {
+        FileInfo info;
+        // Asked of the link itself, which is there also when its end is not. A name that cannot exist, such as *.cs, is no link.
+        try
+        {
+            info = new FileInfo(part);
+            if ((int)info.Attributes == -1 || !info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
+        try
+        {
+            if (File.ResolveLinkTarget(part, returnFinalTarget: true) is { } end) return !IsInside(end.FullName);
+            return info.LinkTarget is { } next && !IsInside(Path.GetFullPath(next, Path.GetDirectoryName(part)!));
+        }
+        // A link that cannot be followed is not one to write through.
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return true; }
+    }
+
+    bool IsInside(string full) => full.Equals(Root, StringComparison.OrdinalIgnoreCase) || full.StartsWith(Inside, StringComparison.OrdinalIgnoreCase);
 
     public string Relative(string full) => Path.GetRelativePath(Root, full).Replace('\\', '/');
 
@@ -316,7 +339,8 @@ sealed class FileSession(Workspace workspace, Action<string>? claim = null)
                 else { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, to); }
                 restored.Add(workspace.Relative(path));
             }
-        _undone = undo;
+        // When nothing could be changed, it stands as it stood, and can be tried again.
+        if (restored.Count > 0 || skipped.Count == 0) _undone = undo;
         return (restored, skipped);
     }
 

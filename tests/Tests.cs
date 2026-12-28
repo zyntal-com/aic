@@ -264,7 +264,7 @@ public sealed class Tests : IDisposable
         var others = memory.All.Count;
         Assert.True(memory.Add("Use tabs here zz1", true));
         Assert.False(memory.Add("use TABS here zz1", true));
-        Assert.True(memory.Add("Use spaces here zz1", true, replaces: others + 1));
+        Assert.True(memory.Add("Use spaces here zz1", true, replaces: "Use tabs here zz1"));
         Assert.Equal("Use spaces here zz1", memory.All[^1].Text);
         Assert.NotNull(memory.Forget(others + 1));
         Assert.Equal(others, memory.All.Count);
@@ -1416,6 +1416,7 @@ public sealed class Tests : IDisposable
     [InlineData(@"Get-ChildItem C:\php -Filter 'php*'", "php")]
     [InlineData("docker run --rm site php -l index.php", null)]
     [InlineData("node --check a.js", null)]
+    [InlineData("docker run --rm site sh -c \"php -l a.php; php test.php\"", null)]
     [InlineData("Get-Content index.php", null)]
     [InlineData("dotnet build", null)]
     public void Missing_programs_are_named(string command, string? missing) => Assert.Equal(missing, Shell.Missing(command, p => p is "node" or "docker"));
@@ -1533,11 +1534,163 @@ public sealed class Tests : IDisposable
     }
 
     [Fact]
-    public void Search_finds_lines_in_order_and_skips_binary_files()
+    public async Task Search_finds_lines_in_order_and_skips_binary_files()
     {
         for (var i = 0; i < 30; i++) File.WriteAllText(Path.Combine(_root, $"f{i:00}.txt"), $"nothing\nneedle {i}\n");
         File.WriteAllBytes(Path.Combine(_root, "f99.bin"), [.. "needle"u8, 0, 1]);
-        var found = Box(new FileSession(new Workspace(_root))).Reading().First(t => t.Info.Name == "search").Run(new(new() { ["pattern"] = "needle \\d+" }), default).Result;
+        var found = await Box(new FileSession(new Workspace(_root))).Reading().First(t => t.Info.Name == "search").Run(new(new() { ["pattern"] = "needle \\d+" }), default);
         Assert.Equal(string.Concat(Enumerable.Range(0, 30).Select(i => $"f{i:00}.txt:2: needle {i}\n")), found);
+    }
+
+    // ---- What a second audit found ----
+
+    /// <summary>A small MCP server in PowerShell, with whatever it has to answer to tools/list and tools/call.</summary>
+    string McpServer(string list, string call, string before = "")
+    {
+        var script = Path.Combine(_root, $"mcp{Guid.NewGuid():N}.ps1");
+        File.WriteAllText(script, $$$"""
+            {{{before}}}
+            while ($null -ne ($line = [Console]::In.ReadLine())) {
+              $m = $line | ConvertFrom-Json
+              if ($null -eq $m.id) { continue }
+              $r = switch ($m.method) {
+                'initialize' { '{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}' }
+                'tools/list' { '{{{list}}}' }
+                'tools/call' { {{{call}}} }
+              }
+              [Console]::Out.WriteLine('{"jsonrpc":"2.0","id":' + $m.id + ',' + $r.TrimStart('{'))
+            }
+            """);
+        return script;
+    }
+
+    static Options.McpServer PowerShell(string script) => new() { Command = "powershell", Arguments = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script] };
+
+    [Fact]
+    public async Task An_MCP_server_of_the_usual_kind_is_understood()
+    {
+        // What it got is sent back, so that the types can be seen.
+        var script = McpServer(
+            """{"result":{"nextCursor":"","tools":[{"name":"look up","description":"Looks","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"max-results":{"type":["integer","null"]},"kind":{"type":"string","enum":["a","b"],"description":"Which"},"tags":{"type":"array","items":{"type":"string"}},"where":{"anyOf":[{"type":"object","properties":{"x":{"type":"integer"}}},{"type":"null"}]}}}},{"name":"change","inputSchema":{"type":"object"}}]}}""",
+            """'{"result":{"content":[{"type":"text","text":' + ($m.params | ConvertTo-Json -Depth 9 -Compress | ConvertTo-Json) + '},{"type":"resource","resource":{"uri":"x","text":"from a resource"}},{"type":"image","data":"x"}]}}'""");
+        using var server = await McpConnection.Open("my docs", PowerShell(script), _root, default);
+        Assert.Equal(["my-docs_look-up", "my-docs_change"], server.Tools.Select(t => t.Name));
+        var tool = server.Tools[0];
+        Assert.True(server.OnlyLooks(tool));
+        Assert.False(server.OnlyLooks(server.Tools[1]));
+        Assert.Equal(["integer", "string", "array", "object"], tool.Parameters.Select(p => p.Type));
+        Assert.Equal("Which. One of: a, b", tool.Parameters[1].Description);
+        Assert.Contains("\"items\":{\"type\":\"string\"}", tool.Parameters[2].Description);
+        var said = await server.Call(tool, new Dictionary<string, string> { ["max-results"] = "42", ["tags"] = "one\ntwo", ["where"] = "{\"x\":1}" }, default);
+        Assert.Contains("\"name\":\"look up\"", said);
+        Assert.Contains("\"max-results\":42", said);
+        Assert.Contains("\"tags\":[\"one\",\"two\"]", said);
+        Assert.Contains("\"where\":{\"x\":1}", said);
+        Assert.Contains("from a resource", said);
+        Assert.Contains("(image left out)", said);
+    }
+
+    [Fact]
+    public async Task An_MCP_server_says_itself_why_it_does_not_work()
+    {
+        var script = Path.Combine(_root, "broken.ps1");
+        File.WriteAllText(script, "[Console]::Error.WriteLine('No token was given'); exit 3");
+        var e = await Assert.ThrowsAsync<ToolException>(() => McpConnection.Open("broken", PowerShell(script), _root, default));
+        Assert.Contains("has stopped", e.Message);
+        Assert.Contains("No token was given", e.Message);
+    }
+
+    [Fact]
+    public async Task An_odd_answer_of_an_MCP_server_does_not_end_the_connection()
+    {
+        // An error that is no object, an answer that is only data, and an error flag that is no yes or no.
+        var script = McpServer("""{"result":{"tools":[{"name":"a","inputSchema":{"type":"object","properties":{"n":{"type":"integer"}}}}]}}""",
+            """if ($m.params.arguments.n -eq 1) { '{"error":"just words"}' } elseif ($m.params.arguments.n -eq 2) { '{"result":{"structuredContent":{"sum":5},"isError":"no"}}' } else { '{"result":{"content":"odd"}}' }""");
+        using var server = await McpConnection.Open("s", PowerShell(script), _root, default);
+        var tool = server.Tools.Single();
+        var e = await Assert.ThrowsAsync<ToolException>(() => server.Call(tool, new Dictionary<string, string> { ["n"] = "1" }, default));
+        Assert.Contains("just words", e.Message);
+        Assert.Equal("{\"sum\":5}", await server.Call(tool, new Dictionary<string, string> { ["n"] = "2" }, default));
+        Assert.Equal("", await server.Call(tool, new Dictionary<string, string> { ["n"] = "3" }, default));
+    }
+
+    [Fact]
+    public async Task A_program_in_a_folder_with_spaces_gets_arguments_with_spaces()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "Program Files")).FullName;
+        var script = Path.Combine(folder, "say it.cmd");
+        File.WriteAllText(script, "@echo off\r\necho [%~1] [%~2] \"%~3\"\r\n");
+        var start = McpConnection.StartOf(script, ["My Docs", "plain", "a&b"]);
+        (start.RedirectStandardOutput, start.UseShellExecute, start.CreateNoWindow) = (true, false, true);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        Assert.Equal("[My Docs] [plain] \"a&b\"", (await process.StandardOutput.ReadToEndAsync()).Trim());
+        Assert.Equal("dotnet", McpConnection.StartOf("dotnet", ["x y"]).FileName);
+    }
+
+    [Fact]
+    public void The_usual_names_in_a_description_of_an_MCP_server_count()
+    {
+        var server = System.Text.Json.JsonSerializer.Deserialize<Options.McpServer>("""{"command":"npx","args":["-y","some-server"],"env":{"KEY":"1"},"environment":null}""", new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        Assert.Equal(["-y", "some-server"], server.Arguments);
+        Assert.Equal("1", server.Environment["KEY"]);
+        var written = System.Text.Json.JsonSerializer.Serialize(server);
+        Assert.DoesNotContain("Args", written);
+        Assert.DoesNotContain("Env\"", written);
+    }
+
+    [Theory]
+    [InlineData("<tool_call>\n<function=docs_get>\n<parameter=max-results>\n5\n</parameter>\n</function>\n</tool_call>")]
+    [InlineData("<|tool_call>call:docs_get{max-results:5}<tool_call|>")]
+    public void A_parameter_with_a_dash_in_its_name_is_read(string reply)
+    {
+        var call = Assert.Single((reply.StartsWith("<|") ? Gemma : Qwen).Parse(reply, false).Calls);
+        Assert.Equal(("docs_get", "5"), (call.Name, call.Arguments.GetValueOrDefault("max-results")));
+    }
+
+    [Fact]
+    public void Gemma_gives_an_object_as_JSON()
+    {
+        var call = Gemma.Parse("<|tool_call>call:docs_find{where:{name:<|\"|>a: {b}<|\"|>,deep:{n:2}},limit:3}<tool_call|>", false).Calls.Single();
+        Assert.Equal("{\"name\":\"a: {b}\",\"deep\":{\"n\":2}}", call.Arguments["where"]);
+        Assert.Equal("3", call.Arguments["limit"]);
+    }
+
+    [Fact]
+    public void An_old_reply_cannot_end_its_own_turn()
+    {
+        // A file that was written may hold the marks of the conversation. When the step is shortened later, they stay text.
+        foreach (var (format, mark) in new[] { (Gemma, "<turn|>"), (Framed("Unknown"), "<|im_end|>") })
+        {
+            Assert.Contains(format.WithoutThoughts($"Here it is {mark} and more", false), p => !p.Markup && p.Text.Contains(mark));
+            Assert.All(format.WithoutThoughts("Nothing special", false), p => Assert.True(p.Markup));
+        }
+    }
+
+    [Fact]
+    public void Text_with_other_indentation_is_replaced_everywhere_when_asked()
+    {
+        var text = "a\n\tif (x)\n\t\ty();\nb\n\t\tif (x)\n\t\t\ty();\n";
+        Assert.Equal("a\n\tif (z)\n\t\ty();\nb\n\t\tif (z)\n\t\t\ty();\n", Toolbox.Replace(text, "if (x)\n    y();", "if (z)\n    y();", all: true));
+        Assert.Throws<ToolException>(() => Toolbox.Replace(text, "if (x)\n    y();", "if (z)\n    y();", all: false));
+    }
+
+    [Theory]
+    [InlineData("findstr -f:secrets.txt x")]
+    [InlineData("findstr -g:list.txt x a.txt")]
+    public void A_dash_gives_findstr_no_other_files(string command) => Assert.False(SafeCommands.Allows($"git status | {command}", false, () => true));
+
+    [Theory]
+    [InlineData(".git./config")]
+    [InlineData(".git /hooks/x")]
+    [InlineData(".aicoding./x")]
+    public void A_point_or_space_at_the_end_reaches_no_protected_place(string path) => Assert.Throws<ToolException>(() => new Workspace(_root).Resolve(path, forWriting: true));
+
+    [Fact]
+    public void A_file_is_saved_safely_by_many_at_once()
+    {
+        var file = Path.Combine(_root, "shared.json");
+        Parallel.For(0, 40, i => { try { Files.WriteSafely(file, $"{i}"); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* the other one won, and that is fine */ } });
+        Assert.True(int.TryParse(File.ReadAllText(file), out _));
+        Assert.Equal(["shared.json"], Directory.GetFiles(_root, "shared.json*").Select(Path.GetFileName));
     }
 }

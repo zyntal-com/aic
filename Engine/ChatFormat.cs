@@ -109,7 +109,21 @@ abstract partial class ChatFormat
     }
 
     /// <summary>An older reply, to be read again without its thoughts.</summary>
-    public Part[] WithoutThoughts(string reply, bool thinking) => [(thinking && StartsInThought ? ThoughtEnd : "") + Split(reply, thinking).Said.Trim()];
+    public Part[] WithoutThoughts(string reply, bool thinking)
+    {
+        var said = Split(reply, thinking).Said.Trim();
+        var before = thinking && StartsInThought ? ThoughtEnd : "";
+        // Its own marks for calls have to be read as marks again. But a file that it wrote may hold the marks that end a turn,
+        // and those must stay the text of that file: otherwise the file could speak as the user or the system.
+        if (!TurnMarks.Any(mark => said.Contains(mark, StringComparison.Ordinal))) return [before + said];
+        var pieces = Regex.Split(said, $"({string.Join('|', TurnMarks.OrderByDescending(m => m.Length).Select(Regex.Escape))})");
+        return [before, .. pieces.Where(p => p != "").Select((p, i) => TurnMarks.Contains(p) ? Part.Plain(p) : (Part)p)];
+    }
+
+    /// <summary>The marks that begin or end a turn in the conversation. The model cannot write them in a reply without ending it.</summary>
+    protected abstract IReadOnlyList<string> TurnMarks { get; }
+
+    static readonly string[] EndsOfText = ["<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|eot_id|>", "<|start_header_id|>", "<start_of_turn>", "<end_of_turn>"];
 
     protected abstract Parsed ParseCalls(string text);
 
@@ -132,6 +146,9 @@ abstract partial class ChatFormat
     {
         public override string ThoughtStart => "<think>\n";
         public override string ThoughtEnd => "\n</think>\n\n";
+
+        // Also what its own frames are made of, for a model whose marks are not known here.
+        protected override IReadOnlyList<string> TurnMarks { get; } = [.. EndsOfText, .. new[] { beforeSystem, beforeFirstUser, beforeReply, beforeUser }.SelectMany(f => Regex.Matches(f, @"<[^<>\s]{2,40}>|\[/?[A-Z_]{3,20}\]").Select(m => m.Value)).Distinct()];
         public override bool StartsInThought => dialect != Dialect.Unknown;
 
         protected override string[] CallMarks => ["<tool_call>", "<function=", "<function name="];
@@ -243,11 +260,11 @@ abstract partial class ChatFormat
 
         [GeneratedRegex(@"<function=(?<name>[\w\-.]+)>(?<body>.*?)</function>(?=\s*(</tool_call>|<tool_call>|<function=|$))", RegexOptions.Singleline)]
         private static partial Regex Call();
-        [GeneratedRegex(@"<parameter=(?<name>\w+)>\r?\n?(?<value>.*?)\r?\n?</parameter>(?=\s*(<parameter=\w+>|$))", RegexOptions.Singleline)]
+        [GeneratedRegex(@"<parameter=(?<name>[\w\-]+)>\r?\n?(?<value>.*?)\r?\n?</parameter>(?=\s*(<parameter=[\w\-]+>|$))", RegexOptions.Singleline)]
         private static partial Regex Argument();
-        [GeneratedRegex(@"<function name=""(?<name>[\w\-.]+)"">(?<body>(?>\s*<param name=""\w+"">(?>\s*<!\[CDATA\[.*?\]\]>\s*</param>|(?!\s*<!\[CDATA\[).*?</param>))*\s*)</function>", RegexOptions.Singleline)]
+        [GeneratedRegex(@"<function name=""(?<name>[\w\-.]+)"">(?<body>(?>\s*<param name=""[\w\-]+"">(?>\s*<!\[CDATA\[.*?\]\]>\s*</param>|(?!\s*<!\[CDATA\[).*?</param>))*\s*)</function>", RegexOptions.Singleline)]
         private static partial Regex NamedCall();
-        [GeneratedRegex(@"<param name=""(?<name>\w+)"">(?>\s*<!\[CDATA\[(?<data>.*?)\]\]>\s*</param>|(?!\s*<!\[CDATA\[)(?<value>.*?)</param>)", RegexOptions.Singleline)]
+        [GeneratedRegex(@"<param name=""(?<name>[\w\-]+)"">(?>\s*<!\[CDATA\[(?<data>.*?)\]\]>\s*</param>|(?!\s*<!\[CDATA\[)(?<value>.*?)</param>)", RegexOptions.Singleline)]
         private static partial Regex NamedArgument();
         // One line break after the opening and one before the closing belong to the marks and not to the text.
         [GeneratedRegex(@"\A\r?\n|\r?\n\z")]
@@ -261,6 +278,7 @@ abstract partial class ChatFormat
         const string Quote = "<|\"|>";
 
         protected override string[] CallMarks => ["<|tool_call>"];
+        protected override IReadOnlyList<string> TurnMarks { get; } = [.. EndsOfText, "<|turn>", "<turn|>", "<|tool_response>", "<tool_response|>", "<|tool>", "<tool|>", "<|think|>"];
         public override string ThoughtStart => "<|channel>thought\n";
         public override string ThoughtEnd => "\n<channel|>";
 
@@ -290,6 +308,8 @@ abstract partial class ChatFormat
                     arguments[p.Groups["name"].Value] = p.Groups["text"].Success ? p.Groups["text"].Value
                         // A list becomes one item per line, which is what the tools ask for.
                         : p.Groups["list"].Success ? string.Join('\n', Item().Matches(p.Groups["list"].Value).Select(i => i.Groups["text"].Success ? i.Groups["text"].Value : i.Value.Trim()).Where(i => i != ""))
+                        // An object, for the tools of a server that ask for one, in the way that everybody else writes it.
+                        : p.Groups["object"].Success ? InObject().Replace(p.Groups["object"].Value, m => m.Groups["text"].Success ? JsonSerializer.Serialize(m.Groups["text"].Value) : $"\"{m.Groups["key"].Value}\"")
                         : p.Groups["plain"].Value.Trim();
                 calls.Add(new(call.Groups["name"].Value, arguments));
             }
@@ -299,11 +319,13 @@ abstract partial class ChatFormat
             return new(visible, calls, first >= 0 && (calls.Count == 0 || FirstCall(text[end..]) >= 0) ? "Your function call was not complete. Write the whole call again. If the content was very long, write the file in smaller parts." : null);
         }
 
-        [GeneratedRegex(@"<\|tool_call>\s*call:(?<name>[\w\-.]+)\{(?<body>(?>(?><\|""\|>.*?<\|""\|>)|[^<}])*)\}\s*(<tool_call\|>|$)", RegexOptions.Singleline)]
+        [GeneratedRegex(@"<\|tool_call>\s*call:(?<name>[\w\-.]+)\{(?<body>(?>(?><\|""\|>.*?<\|""\|>)|\{(?>(?><\|""\|>.*?<\|""\|>)|\{[^{}<]*\}|[^<{}])*\}|[^<{}])*)\}\s*(<tool_call\|>|$)", RegexOptions.Singleline)]
         private static partial Regex Call();
-        [GeneratedRegex(@"(?<name>\w+)\s*:\s*(?:<\|""\|>(?<text>.*?)<\|""\|>|\[(?<list>(?>(?><\|""\|>.*?<\|""\|>)|[^\]<])*)\]|(?<plain>[^,<]*))", RegexOptions.Singleline)]
+        [GeneratedRegex(@"(?<name>[\w\-]+)\s*:\s*(?:<\|""\|>(?<text>.*?)<\|""\|>|\[(?<list>(?>(?><\|""\|>.*?<\|""\|>)|[^\]<])*)\]|(?<object>\{(?>(?><\|""\|>.*?<\|""\|>)|\{[^{}<]*\}|[^<{}])*\})|(?<plain>[^,<]*))", RegexOptions.Singleline)]
         private static partial Regex Argument();
         [GeneratedRegex(@"<\|""\|>(?<text>.*?)<\|""\|>|[^,<]+", RegexOptions.Singleline)]
         private static partial Regex Item();
+        [GeneratedRegex(@"<\|""\|>(?<text>.*?)<\|""\|>|(?<key>[A-Za-z_][\w\-]*)(?=\s*:)", RegexOptions.Singleline)]
+        private static partial Regex InObject();
     }
 }

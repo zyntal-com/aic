@@ -99,10 +99,20 @@ sealed class Options
 
     public sealed class McpServer
     {
+        string[] _arguments = [];
+        Dictionary<string, string> _environment = [];
+
         public string Command { get; set; } = "";
-        public string[] Arguments { get; set; } = [];
-        public Dictionary<string, string> Environment { get; set; } = [];
+        // "null" in the file means nothing here too.
+        public string[] Arguments { get => _arguments; set { if (value != null) _arguments = value; } }
+        public Dictionary<string, string> Environment { get => _environment; set { if (value != null) _environment = value; } }
         public bool Enabled { get; set; } = true;
+
+        // The names that most descriptions of MCP servers use. Read, and written back under our own names.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string[]? Args { get => null; set { if (value is { Length: > 0 }) _arguments = value; } }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, string>? Env { get => null; set { if (value is { Count: > 0 }) _environment = value; } }
     }
 
     public static readonly string[] ThinkingLevels = ["auto", "off", "minimum", "medium", "max"];
@@ -185,6 +195,8 @@ sealed class Options
         options.RedFrom = Math.Clamp(options.RedFrom, 30, 98);
         options.CompressAt = Math.Clamp(options.CompressAt, 5, 95);
         options.ContextSize = Math.Max(options.ContextSize, 16384);
+        options.MaxSteps = Math.Max(options.MaxSteps, 5);
+        options.CommandTimeout = Math.Clamp(options.CommandTimeout, 5, 1800);
         options.Save();
         return options;
     }
@@ -227,8 +239,13 @@ static class Files
     public static void WriteSafely(string path, string text)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temp = path + ".new";
-        File.WriteAllText(temp, text);
-        File.Move(temp, path, overwrite: true);
+        // With a name of its own: the app may be open twice, and both may save the same file at the same moment.
+        var temp = $"{path}.{Environment.ProcessId}-{Guid.NewGuid():N}.new";
+        try
+        {
+            File.WriteAllText(temp, text);
+            File.Move(temp, path, overwrite: true);
+        }
+        catch { try { File.Delete(temp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } throw; }
     }
 }

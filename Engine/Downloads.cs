@@ -283,7 +283,7 @@ sealed class Downloads(Options options)
                         same = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(whole, cancel)).Equals(wanted, StringComparison.OrdinalIgnoreCase);
                     if (!same) { System.IO.File.Delete(part); throw new RefusedException("the file is not the same as the one on Hugging Face, so it was thrown away. Download it again"); }
                 }
-                System.IO.File.Move(part, d.Target);
+                System.IO.File.Move(part, d.Target, overwrite: true);
                 System.IO.File.Delete(part + ".json");
                 return;
             }

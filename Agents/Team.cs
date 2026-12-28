@@ -104,7 +104,7 @@ sealed partial class Team : IDisposable
         for (var i = options.ParallelTasks; i >= 1; i--) _freeLanes.Push(engine[i]);
         _notes = new NoteTaker(engine, engine[options.ParallelTasks + 1], memory);
         var looking = _looking = new Toolbox(new FileSession(workspace), permissions, options, library, memory, style, git, _changelog, _map, screen, "The coordinator", text => screen.Print("", text, Color.Dim, 1));
-        _coordinator = new Agent(engine, engine[0], CoordinatorInstructions(session.Recall()), [.. looking.Reading(), .. CoordinatorTools()], Activity)
+        _coordinator = new Agent(engine, engine[0], CoordinatorInstructions(session.Recall()), [.. looking.Reading(), .. CoordinatorTools(), .. McpTools("The coordinator", "", Color.Dim, onlyLooking: true)], Activity)
         {
             Thinking = options.ThinkingBudget("coordinator", null) > 0, ThinkingBudget = options.ThinkingBudget("coordinator", null), MaxSteps = 40, Compression = options.Compression, CompressAt = (int)(engine.ContextSize / 100.0 * options.CompressAt),
             // Some models repeat the information that the app puts in front of a message.
@@ -178,7 +178,7 @@ sealed partial class Team : IDisposable
             - After you have started the tasks, tell the user in one sentence what happens now, and stop. You get a message when they are finished. Do not wait or check.
             - When reports come in: tell the user briefly what was done and what they need to know, including what failed or was not tested. Never say that a task did something before its report is there. Only claim what a report says or what you looked up in the files. Do not start more work that nobody asked for, except to repair something that failed.
             - {(_options.Questions != "auto" && _screen.Interactive ? "If a request can be understood in very different ways, or an important decision is open (which database, which design, replace or keep), use ask_user before you start tasks: one question with 2 to 5 choices, the one you advise first. Do not ask about small things; choose and say what you chose. Never ask what the user already said. An empty project is no question: it means that you begin from nothing." : "Nobody can answer questions now. Choose what is most sensible, and say what you chose.")}
-            - Git: messages say how the repository stands when that changed. Look at the log or the diff when that explains something. Never commit or push; the user has /commit for that. Mention it when files that were already changed by the user are changed again.
+            {McpAdvice()}- Git: messages say how the repository stands when that changed. Look at the log or the diff when that explains something. Never commit or push; the user has /commit for that. Mention it when files that were already changed by the user are changed again.
             - When the user states a lasting wish about how they want to work, use remember.
             - Every message starts with lines between square brackets, such as the mode. They come from the app and not from the user: use them, but never repeat them. In build and auto mode, start the work directly. Only in plan mode nothing may be changed: study the project, ask what you need to know, and then use save_plan with a concrete plan: the steps, the files, the decisions and how it will be tested.
             - Answer in the language of the user, short and to the point. The console shows plain text, so avoid tables.
@@ -412,7 +412,8 @@ sealed partial class Team : IDisposable
                 if (box.NeedsChangelog && !box.Unchecked.Any(NeedsTest)) return "The user wants every change in the changelog. Use add_to_changelog now, once for every change that a user of the project notices. Then give your final report.";
                 return box.Unchecked.Any(NeedsTest) ? $"You changed {string.Join(", ", box.Unchecked)} and have not run anything since. Build, test or try it now, and repair what is wrong. If that is really impossible here, say why and finish." : null;
             }
-            List<Tool> tools = [.. box.Reading(), .. task.CanWrite ? [.. box.Working(), .. McpTools(task)] : (Tool[])[]];
+            // Who may only look, gets of the servers only what they say changes nothing.
+            List<Tool> tools = [.. box.Reading(), .. task.CanWrite ? box.Working() : [], .. McpTools($"Task {task.Id}", $"{task.Id}", Color.Task(task.Id), onlyLooking: !task.CanWrite)];
             var progress = new Progress();
             task.Agent = new Agent(_engine, lane, WorkerInstructions(task, practices), tools, task.Activity)
             {
@@ -489,12 +490,22 @@ sealed partial class Team : IDisposable
 
     static readonly string[] Known = ["dotnet", "php", "composer", "node", "npm", "python", "git"];
 
-    IEnumerable<Tool> McpTools(WorkItem task) => _servers.SelectMany(server => server.Tools.Select(tool => new Tool(tool, async (a, cancel) =>
+    IEnumerable<Tool> McpTools(string who, string tag, string color, bool onlyLooking) => _servers.SelectMany(server => server.Tools.Where(tool => !onlyLooking || server.OnlyLooks(tool)).Select(tool => new Tool(tool, async (a, cancel) =>
     {
-        await _permissions.Demand($"Task {task.Id}", "mcp", $"{tool.Name} {Shell.Shorten(string.Join(", ", a.All.Select(p => $"{p.Key}: {p.Value}")), 300)}", cancel);
-        _screen.Print($"{task.Id}", tool.Name, Color.Task(task.Id));
+        await _permissions.Demand(who, "mcp", $"{tool.Name} {Shell.Shorten(string.Join(", ", a.All.Select(p => $"{p.Key}: {p.Value}")), 300)}", cancel);
+        _screen.Print(tag, tool.Name, color, 1);
         return await server.Call(tool, a.All, cancel);
     })));
+
+    /// <summary>What the coordinator has to know about the servers: otherwise it never gives out work that needs them.</summary>
+    string McpAdvice()
+    {
+        var servers = _servers.Where(s => s.Tools.Count > 0).ToList();
+        if (servers.Count == 0) return "";
+        var own = servers.SelectMany(s => s.Tools.Where(s.OnlyLooks)).Any();
+        return "- Extra tools from MCP servers that the user connected: " + string.Join("; ", servers.Select(s => $"{s.Name} ({Shell.Shorten(string.Join(", ", s.Tools.Select(t => t.Name)), 400)})"))
+            + $". Workers of the coder and tester roles have all of them, so say in the instructions which one to use.{(own ? " The ones that only look are yours too, and those of the workers that only read." : " You cannot use them yourself.")}\n";
+    }
 
     /// <summary>Whether the user said that nothing may be changed. Small models forget that halfway, so the program holds them to it.</summary>
     internal static bool AsksToOnlyLook(string text) => OnlyLook().IsMatch(text);

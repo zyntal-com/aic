@@ -11,9 +11,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Starters**: tested beginnings that a worker builds on, instead of beginning from nothing. The first one is a game in a maze with pygame, such as Pac-Man. You can add [your own](https://zyntal-com.github.io/aic/customising.html#starters-starters).
 - The workers can search the web and download files into the project, such as the newest Bootstrap. Both ask first, and programs are never downloaded.
 - When Docker runs, the workers know how to test with it, also when it is on another machine.
+- `/mcp` shows the MCP servers and their tools, and `/mcp reload` starts them again without loading the model again.
+- The coordinator knows which MCP servers are connected. Tools that a server marks as only looking can also be used by the coordinator and by workers that only read.
 - Good habits for games: speed that does not depend on the computer, a safe start, levels that can be won, and testing the play itself.
 
 ### Fixed
+- MCP servers of the usual kind work: `npx` in a folder with spaces, `args` and `env` in the settings, parameters that may be empty or have a dash in their name, objects and lists as arguments, and answers given as data or as a resource. When a server does not start, you see what it said itself. The servers start at the same time.
+- A file that a worker wrote can no longer end a turn of the conversation when an old step is shortened.
+- A slow download or web page gets the time it was promised, instead of stopping after a minute.
+- A command in Docker is no longer refused because its language is not installed on the PC.
+- `/status` without a model, `aic --resume folder`, the graphics memory with some drivers, `edit_file` with `replace_all` when the indentation differs, a formatter in a folder with spaces, and two windows of aic that save at the same moment.
+- `.git.` and `.git ` are protected like `.git`, a link that leads out of the project is refused also when its end does not exist yet, and `findstr` with a dash is no longer taken for harmless.
 - With PowerShell 7, workers were told that `&&` does not exist.
 - The coordinator knows what is installed, and no longer starts tasks to find out.
 - When the coordinator asks again for work that is being done, it now waits for the report instead of getting stuck.

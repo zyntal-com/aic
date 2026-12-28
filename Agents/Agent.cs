@@ -346,6 +346,7 @@ sealed class Agent(ModelEngine engine, Lane lane, string instructions, IReadOnly
                 start = lane.Length;
                 (thoughts, shown, endedThought) = (0, 0, false);
                 reply.Clear();
+                lock (_log) _live.Clear().Append(Thinking && engine.Format.StartsInThought ? "<think>\n" : "");
                 continue;
             }
             (step.Reply, step.ReplyText) = (engine.Since(lane, start), reply.ToString());

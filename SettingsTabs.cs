@@ -197,8 +197,8 @@ sealed class SettingsTabs(Options options, Models models, StyleGuide style, Long
     List<Setting> Servers()
     {
         var about = About(Property(nameof(Options.McpServers)));
-        return options.McpServers.Count == 0 ? [Open("Add a server", about + " Opens options.json in Notepad; it counts after a restart.", Path.Combine(Options.UserFolder, "options.json"))]
-            : [.. options.McpServers.Select(s => new Setting(s.Key, $"{s.Value.Command} {string.Join(' ', s.Value.Arguments)}. Counts after a restart.", () => s.Value.Enabled ? "on" : "off", v => Save(() => s.Value.Enabled = v == "on"), OnOff))];
+        return [.. options.McpServers.Select(s => new Setting(s.Key, $"{s.Value.Command} {string.Join(' ', s.Value.Arguments)}. Counts after /mcp reload, or a restart.", () => s.Value.Enabled ? "on" : "off", v => Save(() => s.Value.Enabled = v == "on"), OnOff)),
+            Open("Add a server", about + " Opens options.json in Notepad; it counts after a restart.", Path.Combine(Options.UserFolder, "options.json"))];
     }
 
     static Setting Open(string label, string about, string file) => new(label, about, () => "", _ => { }) { Run = () => { using var notepad = Process.Start(new ProcessStartInfo("notepad.exe", [Path.IsPathRooted(file) ? file : Options.OwnCopy(file)])); } };

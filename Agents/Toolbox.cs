@@ -333,10 +333,12 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         // Not found literally. Usually only the indentation or spaces at the end of a line are off.
         var (lines, wanted) = (text.Split('\n'), oldText.Trim('\n').Split('\n'));
         var hits = Enumerable.Range(0, Math.Max(0, lines.Length - wanted.Length + 1)).Where(i => wanted.Select((w, k) => lines[i + k].Trim() == w.Trim()).All(same => same)).ToList();
-        if (hits.Count > 1) throw new ToolException($"old_text occurs {hits.Count} times. Include more lines around it.");
-        if (hits.Count == 1)
+        if (hits.Count > 1 && !all) throw new ToolException($"old_text occurs {hits.Count} times. Include more lines around it, or set replace_all to true.");
+        // From the end to the beginning, so that the places before it stay where they are. Places that overlap are left.
+        for (var hit = hits.Count - 1; hit >= 0; hit--)
         {
-            var at = hits[0];
+            var at = hits[hit];
+            if (hit < hits.Count - 1 && at + wanted.Length > hits[hit + 1]) continue;
             static string Indent(string line) => line[..(line.Length - line.TrimStart().Length)];
             var first = Array.FindIndex(wanted, w => w.Trim() != "");
             var (has, should) = (Indent(wanted[first]), Indent(lines[at + first]));
@@ -344,8 +346,9 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
             var unit = should.Length > 0 && has.Length % should.Length == 0 && has.Length > 0 ? has.Length / should.Length : 4;
             string Deeper(string rest) => should.StartsWith('\t') && rest.StartsWith(' ') ? new string('\t', Indent(rest).Length / unit) + rest.TrimStart(' ') : rest;
             var moved = newText.Trim('\n').Split('\n').Select(l => l.Trim() == "" ? "" : l.StartsWith(has) ? should + Deeper(l[has.Length..]) : l);
-            return string.Join('\n', [.. lines[..at], .. moved, .. lines[(at + wanted.Length)..]]);
+            lines = [.. lines[..at], .. moved, .. lines[(at + wanted.Length)..]];
         }
+        if (hits.Count > 0) return string.Join('\n', lines);
 
         var anchor = wanted.OrderByDescending(w => w.Trim().Length).First().Trim();
         var near = Array.FindIndex(lines, l => l.Contains(anchor, StringComparison.Ordinal));
@@ -416,7 +419,13 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         return $"\nBut the file has a mistake now. Fix it:\n{Shell.Shorten(problem, 3000)}";
 
         // Null when the program is not installed.
-        string? Command(string template) => Shell.Find(template.Split(' ')[0]) == null ? null : template.Replace("{file}", Quoted(full));
+        // A program in a folder with spaces stands in quotes, and PowerShell then wants a sign that it is to be run.
+        string? Command(string template)
+        {
+            var inQuotes = Regex.Match(template, @"^\s*([""'])(?<program>.+?)\1");
+            var program = inQuotes.Success ? inQuotes.Groups["program"].Value : template.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+            return Shell.Find(program) == null && !File.Exists(program) ? null : (inQuotes.Success ? "& " : "") + template.Replace("{file}", Quoted(full));
+        }
         static string Quoted(string path) => $"'{path.Replace("'", "''")}'";
         static string? Try(Action action)
         {
