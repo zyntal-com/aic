@@ -15,6 +15,7 @@ A language model makes mistakes, and texts that it reads can mislead it. aic lim
 - **Some commands are always refused**, also in auto mode, such as `git push` and `git reset --hard`. You decide which, in `/settings`.
 - **Installing something on your PC** always asks, also in auto mode, as a small model sometimes guesses names of packages.
 - **The web** is only read, searched or used for a download after you said yes. Programs are never downloaded. What stands on them is given to the model as information, not as an instruction.
+- **An online model** gets nothing before you agreed to it for this project. Your keys are kept by Windows and never shown, and only go to the service they belong to. See [online models](online.md).
 - **Commands end completely**, with everything they started, when they are done or take too long.
 
 ![A question before a command runs](images/ask.png)

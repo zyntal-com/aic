@@ -5,7 +5,7 @@ using AiCoding.Ui;
 // aic --resume, or -c                go on with the last conversation in the folder
 // aic -p "request" [--auto|--plan]   do one thing and stop (exit code 1 when something failed)
 // aic --model name                   start with another model
-// aic --bench [name,name]            compare models with small programming tasks
+// aic --bench [name,name]            compare models with small programming tasks (--only "csv,cart": some of the tasks)
 // aic --needle [tokens]              test whether the model still finds a detail in a very full context
 // aic --models                       list the models
 // aic --update, --version            install the newest version, show this one
@@ -45,7 +45,7 @@ try
     var options = Options.Load();
     if (Value("--model") is { } model) options.UseForNow(model);
     if (options.Problem != "" && Value("-p") != null) Console.Error.WriteLine(options.Problem);
-    string[] withValue = ["-p", "--model", "--bench", "--needle"];
+    string[] withValue = ["-p", "--model", "--bench", "--needle", "--only"];
     // After --resume comes the name of a conversation, or nothing: then a folder there is the folder to start in.
     var resume = Value("--resume") is { } named && !Directory.Exists(named) ? named : null;
     var folder = args.Where((a, i) => !a.StartsWith('-') && (i == 0 || !withValue.Contains(args[i - 1]) && !(args[i - 1] == "--resume" && a == resume))).FirstOrDefault() ?? Environment.CurrentDirectory;
@@ -54,7 +54,7 @@ try
     var moved = DataFolders.MoveFromTemp(options);
     if (Has("--demo")) return Demo.Run(options);
     if (Has("--models")) { App.PrintModels(options); return 0; }
-    if (Has("--bench")) return await Bench.Compare(options, Value("--bench"));
+    if (Has("--bench")) return await Bench.Compare(options, Value("--bench"), Value("--only"));
     if (Has("--needle")) return await Bench.Needle(options, int.TryParse(Value("--needle"), out var tokens) ? tokens : 240000);
 
     using var app = new App(options, folder, interactive: Value("-p") == null) { News = moved };

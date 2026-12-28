@@ -4,8 +4,9 @@
 #   .\setup.ps1 -Model qwen     Qwen 3.5 9B instead (5.3 GB)
 #   .\setup.ps1 -Model gemma    Gemma 4 12B instead (6.5 GB)
 #   .\setup.ps1 -NoModel     without a model, when you already have one (see modelFolders in options.json)
+#   .\setup.ps1 -Backend cuda    also gets the engine for NVIDIA cards (660 MB) and uses that one; -Backend vulkan removes it again. Not tested by us.
 #   .\setup.ps1 -AddToPath   also makes "aic" work in every folder, for your Windows account
-param([ValidateSet('gemma', 'qwen', 'minicpm')][string]$Model = 'minicpm', [switch]$NoModel, [switch]$AddToPath)
+param([ValidateSet('gemma', 'qwen', 'minicpm')][string]$Model = 'minicpm', [switch]$NoModel, [switch]$AddToPath, [ValidateSet('', 'vulkan', 'cuda')][string]$Backend = '')
 $ErrorActionPreference = 'Stop'
 $models = "$PSScriptRoot\models"
 $engine = "$PSScriptRoot\native\vulkan\bin"
@@ -27,6 +28,25 @@ if (-not (Test-Path "$engine\llama.dll")) {
     & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $engine 'llama.dll' 'ggml.dll' 'ggml-base.dll' 'ggml-vulkan.dll' 'ggml-cpu-*.dll' 'libomp*.dll'
     if ($LASTEXITCODE -ne 0) { throw "Extract failed: $zip" }
     Remove-Item -LiteralPath $zip
+}
+
+# The same build as above for NVIDIA cards, with the files of CUDA itself. It stands beside the other one, and aic takes it when it is there.
+$cuda = "$PSScriptRoot\native\cuda"
+if ($Backend -eq 'vulkan' -and (Test-Path $cuda)) { Remove-Item -LiteralPath $cuda -Recurse -Force; Write-Host 'The CUDA engine is removed. aic uses Vulkan.' }
+if ($Backend -eq 'cuda' -and -not (Test-Path "$cuda\bin\llama.dll")) {
+    New-Item -ItemType Directory -Force "$cuda\new" | Out-Null
+    foreach ($part in @(
+        @('cudart-llama-bin-win-cuda-13.5-x64.zip', 'c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba', @('*.dll')),
+        @('llama-b12977-bin-win-cuda-13.5-x64.zip', '9498ee96fc0f1864422d0d9cc82edb0d5e604e3dc1b4dc80560d356a5d623a6e', @('llama.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cuda.dll', 'ggml-cpu-*.dll', 'libomp*.dll')))) {
+        $zip = "$cuda\$($part[0])"
+        Get-Asset "https://github.com/ggml-org/llama.cpp/releases/download/b12977/$($part[0])" $zip
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $part[1]) { Remove-Item -LiteralPath $zip; throw 'The CUDA engine is damaged or changed. Run setup.ps1 again.' }
+        & "$env:SystemRoot\System32\tar.exe" -xf $zip -C "$cuda\new" @($part[2])
+        if ($LASTEXITCODE -ne 0) { throw "Extract failed: $zip" }
+        Remove-Item -LiteralPath $zip
+    }
+    # Only a complete one gets the name that aic looks for.
+    Move-Item -LiteralPath "$cuda\new" "$cuda\bin"
 }
 
 if (-not $NoModel) {

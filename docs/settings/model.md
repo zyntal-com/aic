@@ -15,6 +15,18 @@ These settings load the model again, which takes a moment. If the new choice doe
 The model to start with: a file name, or a part of it. Empty takes the first model that is found. `/model` changes it too, and also searches
 and downloads. See [which models work](../models.md). `aic --model name` uses another one just this time.
 
+### Load it at start
+
+`loadModelAtStart` · on or off · default: `false`
+
+When aic starts, it asks which model to begin with: the one of the last time, another one on your PC, or a new one to download first. You can also start without a model, and load one later with `/model`. Switch this on when you always use the same model: aic then loads it without asking.
+
+### Way of calling tools
+
+`toolCalls` · `auto`, `own` or `common` · default: `auto`
+
+Every family of models learned to call tools in its own way. `own` always uses that way. `common` uses the way of Qwen, and explains it to the model; code needs no escaping there. `auto` takes what did best in our tests, and otherwise the model's own way. Try another one when a model talks well but does not use its tools. It counts when the model is loaded again.
+
 ### Folders with models
 
 `modelFolders` · list of folders · default: `["models", "%USERPROFILE%\\.lmstudio\\models"]`

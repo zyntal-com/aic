@@ -118,7 +118,7 @@ sealed class ModelEngine : IDisposable
         ContextSize = (int)_context.ContextSize;
         _readStep = (int)settings.UBatchSize;
         _lanes = [.. Enumerable.Range(0, lanes).Select(i => new Lane(i))];
-        Format = ChatFormat.For(_model);
+        Format = ChatFormat.For(_model, options.ToolCalls);
         Advised = AdvisedSampling(options);
 
         lock (LogLock)
@@ -126,8 +126,15 @@ sealed class ModelEngine : IDisposable
             var log = string.Concat(LoadLog);
             if (Regex.Match(log, @"using device \w+ \((.+?)\).*? - (\d+) MiB free") is { Success: true } m) (Device, FreeVramGb) = (m.Groups[1].Value, int.Parse(m.Groups[2].Value) / 1024.0);
             // What was really allocated, as llama.cpp reports it. The working buffer is sized more than once: the last one counts.
-            var buffers = Regex.Matches(log, @"Vulkan\d+ +(\w+) buffer size = +([\d.]+) MiB").Select(b => (Kind: b.Groups[1].Value, Size: double.Parse(b.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture))).ToArray();
+            var buffers = Regex.Matches(log, @"(?:Vulkan|CUDA)\d+ +(\w+) buffer size = +([\d.]+) MiB").Select(b => (Kind: b.Groups[1].Value, Size: double.Parse(b.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture))).ToArray();
             VramGb = (buffers.Where(b => b.Kind != "compute").Sum(b => b.Size) + buffers.LastOrDefault(b => b.Kind == "compute").Size) / 1024;
+        }
+        // Without its driver everything would silently run on the processor, far too slow to use.
+        if (IsCuda && Device == "")
+        {
+            _context.Dispose();
+            _model.Dispose();
+            throw new InvalidOperationException("The CUDA engine found no NVIDIA card. Install the newest driver from NVIDIA, or go back to Vulkan with setup.ps1 -Backend vulkan.");
         }
         _thread = new Thread(Loop) { IsBackground = true, Name = "model" };
         _thread.Start();
@@ -137,10 +144,14 @@ sealed class ModelEngine : IDisposable
 
     static bool _started;
 
+    /// <summary>Whether the engine for NVIDIA cards was put beside the ordinary one, with setup.ps1 -Backend cuda.</summary>
+    static bool IsCuda { get; } = System.IO.File.Exists(Path.Combine(Options.Home, "native", "cuda", "bin", "llama.dll"));
+    static string Folder => Path.Combine(Options.Home, "native", IsCuda ? "cuda" : "vulkan", "bin");
+
     static unsafe void StartNative()
     {
         if (_started) return;
-        var dir = Path.Combine(Options.Home, "native", "vulkan", "bin");
+        var dir = Folder;
         if (!System.IO.File.Exists(Path.Combine(dir, "llama.dll"))) throw new FileNotFoundException($"The Vulkan engine is missing from {dir}. Run setup.ps1 first.");
         Environment.SetEnvironmentVariable("PATH", dir + ";" + Environment.GetEnvironmentVariable("PATH"));
 
@@ -171,16 +182,36 @@ sealed class ModelEngine : IDisposable
     {
         float Read(string key, float fallback) =>
             _model.Metadata.TryGetValue("general.sampling." + key, out var text) && float.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : fallback;
-        // The defaults are what Qwen advises for precise coding work.
-        return new(options.Temperature > 0 ? (float)options.Temperature : Read("temp", 0.6f), (int)Read("top_k", 20), Read("top_p", 0.95f), Read("min_p", 0));
+        var usual = Usual(_model.Metadata.GetValueOrDefault("general.architecture", ""));
+        return new(options.Temperature > 0 ? (float)options.Temperature : Read("temp", usual.Temperature), (int)Read("top_k", usual.TopK), Read("top_p", usual.TopP), Read("min_p", usual.MinP));
     }
+
+    /// <summary>What the makers publish beside their model, for a model file that does not say it itself.</summary>
+    internal static Sampling Usual(string architecture) => architecture switch
+    {
+        "mistral3" => new(0.15f, 40, 0.95f, 0),
+        "gpt-oss" => new(1, 0, 1, 0),
+        "minimax-m2" => new(1, 40, 0.95f, 0),
+        "glm4moe" or "seed_oss" => new(1, 0, 0.95f, 0),
+        "deepseek2" => new(0.6f, 0, 0.95f, 0),
+        "llama" => new(0.6f, 40, 0.9f, 0),
+        "qwen2" or "qwen2moe" or "qwen3moe" or "qwen3next" => new(0.7f, 20, 0.8f, 0),
+        // What Qwen advises for precise coding work. It suits most others too.
+        _ => new(0.6f, 20, 0.95f, 0),
+    };
 
     /// <summary>Adds text to a lane. It is read when the next reply is generated.</summary>
     public void Append(Lane lane, IEnumerable<Part> parts)
     {
         foreach (var part in parts)
             // Only our own markup may contain control tokens. A file that happens to contain them must not end the conversation.
-            if (part.Text != "") lane.Tokens.AddRange(_model.Tokenize(part.Text, add_bos: lane.Tokens.Count == 0, special: part.Markup, Encoding.UTF8));
+            if (part.Text != "")
+            {
+                var isFirst = lane.Tokens.Count == 0;
+                var tokens = _model.Tokenize(part.Text, add_bos: isFirst, special: part.Markup, Encoding.UTF8);
+                // Some families write the first mark themselves, and the model file may add it as well. Twice confuses a model.
+                lane.Tokens.AddRange(isFirst && tokens.Length > 1 && tokens[0] == tokens[1] && tokens[0] == _model.Vocab.BOS ? tokens[1..] : tokens);
+            }
     }
 
     /// <summary>Adds what was in a lane before, exactly as it was.</summary>

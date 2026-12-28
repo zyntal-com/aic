@@ -4,6 +4,8 @@
   href: model.md
 - name: Agents
   href: agents.md
+- name: Online
+  href: online.md
 - name: Permissions
   href: permissions.md
 - name: Style

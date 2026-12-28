@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/logo.svg" width="104" alt=""></p>
 <h1 align="center">aic</h1>
 
-<p align="center"><b>A team of AI programmers in your console, running completely on your own graphics card.</b></p>
+<p align="center"><b>A team of AI programmers in your console, running on your own graphics card.</b></p>
 
 <p align="center">
   <a href="https://github.com/zyntal-com/aic/releases/latest"><img src="https://img.shields.io/github/v/release/zyntal-com/aic?label=release&color=blue" alt="Release"></a>
@@ -26,8 +26,8 @@ project, plan, write code, run it, and repair their mistakes. The language model
 ## Private and open
 
 - **100% open source**, under the MIT license.
-- **No telemetry, no tracking, no account.** Your code, your questions and the answers stay on your PC.
-- **No cloud.** Without internet everything works, except what needs it by nature.
+- **No telemetry, no tracking, no account.** With a model on your own card, your code, your questions and the answers stay on your PC.
+- **No cloud, unless you choose it.** Without internet everything works, except what needs it by nature. You can use an [online model](docs/online.md) of Claude, OpenAI or Gemini; aic asks for every project before anything goes there.
 
 These are all the connections that aic makes itself:
 
@@ -36,6 +36,7 @@ These are all the connections that aic makes itself:
 | once a day | GitHub | asks for the number of the newest version. Turn it off with `updates: off` in `/settings` |
 | when you update | GitHub | downloads the new version |
 | when you search for a model or download one | Hugging Face | your search words, and the model |
+| only when you chose an online model | Anthropic, OpenAI, Google or your own server | everything the model reads: your messages, files and what commands print. aic asks once per project |
 | when an agent wants to read a web page or download a file | that website | only after you said yes |
 | when an agent wants to search the web | DuckDuckGo | its search words, only after you said yes |
 

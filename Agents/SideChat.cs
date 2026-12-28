@@ -25,14 +25,14 @@ sealed class SideChat : IDisposable
     int _waiting;
 
     /// <param name="situation">What the team is doing now, for a question about that.</param>
-    public SideChat(ModelEngine engine, Lane lane, Options options, string instructions, Func<Action<string>, IEnumerable<Tool>> tools, Func<string> situation)
+    public SideChat(Seat seat, Options options, string instructions, Func<Action<string>, IEnumerable<Tool>> tools, Func<string> situation)
     {
         _situation = situation;
-        _agent = new(engine, lane, instructions, OnlyLooking(tools(step => Add(Kind.Step, step))), _activity)
+        _agent = new(seat, instructions, OnlyLooking(tools(step => Add(Kind.Step, step))), _activity)
         {
             Thinking = false, MaxSteps = 25, Compression = options.Compression,
             // It only borrows room from the work.
-            CompressAt = engine.ContextSize / 5,
+            CompressAt = Math.Min(seat.ContextSize / 5, seat.IsOnline ? seat.CompressAt(options) : int.MaxValue),
             OnText = text => { if (text.Trim() != "") Add(Kind.Answer, text.Trim('\n')); },
         };
     }

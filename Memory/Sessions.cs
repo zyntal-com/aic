@@ -120,6 +120,8 @@ sealed class Session(string file, string folder, Action? prepare = null)
     readonly Lock _lock = new();
 
     public string Name => Path.GetFileNameWithoutExtension(file);
+    /// <summary>Where aic keeps what belongs to the conversations of this project, outside the project itself.</summary>
+    public string Store => Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(file))!) ?? Path.GetDirectoryName(Path.GetFullPath(file))!;
     /// <summary>The project folder it belongs to.</summary>
     public string Folder => folder;
     public DateTime Changed => File.Exists(file) ? File.GetLastWriteTime(file) : DateTime.Now;

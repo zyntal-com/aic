@@ -41,7 +41,10 @@ sealed partial class Screen
     string _dismissed = "\0";
     (string Title, IReadOnlyList<MenuItem> Items, int Selected, string Filter)? _menu;
     string? _prompt;
+    bool _hidden;
     Timer? _timer;
+    // Until when one more Ctrl+C closes the app.
+    long _leavesUntil;
     long _lastDraw;
 
     // Straight to the terminal: Console.Write sends long text in small pieces, and then half a picture can be seen.
@@ -145,6 +148,21 @@ sealed partial class Screen
     const int MostLog = 4000;
     List<string> _logLines = [];
     int _logWidth, _notInTerminal, _back;
+
+    /// <summary>Takes away everything that was shown. The header, the input and the tasks stay.</summary>
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            if (!Interactive) return;
+            _log.Clear();
+            (_logLines, _logWidth, _notInTerminal, _back) = ([], 0, 0, 0);
+            _above.Clear();
+            // In the flowing layout the text stands in the terminal itself, with what can be scrolled back to.
+            if (!_onSecondScreen) { Emit("\e[2J\e[3J\e[H"); _bottom = []; }
+            Draw();
+        }
+    }
 
     /// <summary>Puts something above what stays at the bottom.</summary>
     void Show(Func<int, IEnumerable<string>> paint)
@@ -335,10 +353,10 @@ sealed partial class Screen
 
         // The input, with the mode above it and the status below it.
         var (mode, edge) = Mode();
-        lines.Add(Frame.Top(edge + mode, width, edge, _page != null ? Color.Dim + "Enter tells this agent" : _fixed && _back > 0 ? $"{Color.Warning}↓ {_back} lines below · PgDn or Esc" : ""));
+        lines.Add(Frame.Top(edge + mode, width, edge, Environment.TickCount64 < _leavesUntil ? $"{Color.Warning}Ctrl+C once more closes aic" : _page != null ? Color.Dim + "Enter tells this agent" : _fixed && _back > 0 ? $"{Color.Warning}↓ {_back} lines below · PgDn or Esc" : ""));
         var lead = _prompt ?? "› ";
         // What is being typed belongs to the window on the left while that is open.
-        var typed = (_aside != null ? _mainDraft : _input.ToString()).Replace("\n", "⏎");
+        var typed = _hidden ? new string('•', _input.Length) : (_aside != null ? _mainDraft : _input.ToString()).Replace("\n", "⏎");
         var cursor = _aside != null ? typed.Length : _cursor;
         var room = Math.Max(5, inner - Width(lead) - 1);
         var start = StartOf(typed, cursor, room);
@@ -639,7 +657,6 @@ sealed partial class Screen
     /// <summary>Reads one message or command from the user. Null means that they want to leave.</summary>
     public string? ReadLine()
     {
-        long lastCtrlC = 0;
         var search = false;
         while (true)
         {
@@ -658,8 +675,9 @@ sealed partial class Screen
                 if (AnswerWith(key)) { Draw(); continue; }
                 if (key is { Key: ConsoleKey.C, Modifiers: ConsoleModifiers.Control })
                 {
-                    if (_input.Length == 0 && Environment.TickCount64 - lastCtrlC < 2000) return null;
-                    lastCtrlC = Environment.TickCount64;
+                    // The first one empties the input, and the next one within a moment leaves. The frame says so as long as that counts.
+                    if (Environment.TickCount64 < _leavesUntil) return null;
+                    _leavesUntil = Environment.TickCount64 + 2000;
                     if (_input.Length > 0) Set(""); else { OnEscape?.Invoke(); _prompt = null; }
                     Draw();
                     continue;
@@ -808,9 +826,10 @@ sealed partial class Screen
     }
 
     /// <summary>Asks for a line of text. Null when the user goes back.</summary>
-    public string? Prompt(string label, string initial)
+    /// <param name="hidden">Shows dots, for a key or a password.</param>
+    public string? Prompt(string label, string initial, bool hidden = false)
     {
-        lock (_lock) { _prompt = label + ": "; Set(initial); Draw(); }
+        lock (_lock) { (_prompt, _hidden) = (label + ": ", hidden); Set(initial); Draw(); }
         try
         {
             while (true)
@@ -825,7 +844,7 @@ sealed partial class Screen
                 }
             }
         }
-        finally { lock (_lock) { _prompt = null; Set(""); Draw(); } }
+        finally { lock (_lock) { (_prompt, _hidden) = (null, false); Set(""); Draw(); } }
     }
 
     [LibraryImport("kernel32.dll")]

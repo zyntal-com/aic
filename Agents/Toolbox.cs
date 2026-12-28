@@ -87,7 +87,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         new("read_file", "Reads a file. Every line starts with its number and a bar, which are not part of the file.",
             [new("path", "Path relative to the project folder"), new("start_line", "First line to read, for long files", "integer", false), new("line_count", "How many lines to read, at most 1500", "integer", false)], (a, _) => Task.FromResult(Read(a))),
         .. !git.IsRepository ? (Tool[])[] : [new("look_in_git", "Looks in the git repository: what changed, when and why. Useful to understand code and to review changes.",
-            [new("what", "status, diff (everything that is not committed), log (recent commits), commit (one commit in full) or blame (who wrote which line)"), new("target", "Optional: a file or folder, or for commit its hash", Required: false)], async (a, _) =>
+            [new("what", "status, diff (everything that is not committed), log (recent commits), commit (one commit in full) or blame (who wrote which line)", Choices: ["status", "diff", "log", "commit", "blame"]), new("target", "Optional: a file or folder, or for commit its hash", Required: false)], async (a, _) =>
             {
                 report($"git {a["what"].Trim()} {a.Optional("target")}".TrimEnd());
                 return await git.Look(a["what"], a.Optional("target")?.Trim());
@@ -115,15 +115,21 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         {
             var full = Workspace.Resolve(a["path"], forWriting: true);
             files.Claim(full);
+            // Said once. Whoever then still wants it has a reason.
+            if (File.Exists(full) && !files.IsTemporary(full) && IsAbout(_assignment, full) && _warnedToKeep.Add(full))
+                throw new ToolException($"Not deleted: the assignment is about {Path.GetFileName(full)}, so the result has to be in that file. Change it with edit_file, and put a test in a temporary file of its own. If it really has to go, call delete_file once more.");
             await permissions.Demand(who, "edit", "delete " + Workspace.Relative(full), c);
             files.Delete(full);
             Changed(full, $"deleted {Workspace.Relative(full)}");
             return "Deleted.";
         }),
-        new("run_command", "Runs a command in PowerShell (not bash) in the project folder and returns its output. Use it to build, test and check. It cannot answer questions or keep a program running.",
+        new("run_command", "Runs a command in PowerShell (not bash) in the project folder and returns its output. Use it to build, test and check. It cannot answer questions. It waits until the command ends: for a website or another server that keeps running, use start_server.",
             [new("command", "The command"), new("timeout", "Seconds before it is stopped", "integer", false)], RunCommand),
+        new("start_server", "Starts a program that keeps running, such as a website, in the background and without a window, and returns when it answers. Then look at its pages with read_web_page. One at a time. It is stopped by itself when your task ends.",
+            [new("command", "The command that starts it, such as: dotnet run --project MyWebApp --urls http://localhost:5000"), new("url", "The address it will answer on, such as http://localhost:5000. Give the port in the command too, so that you know it", Required: false)], StartServer),
+        new("stop_server", "Stops the server that start_server started, and returns what it printed, such as errors of the pages you asked for.", [], (_, _) => Task.FromResult(StopServer() is { } said ? $"Stopped. What it printed:\n{Shell.Shorten(said, 6000)}" : "No server is running.")),
         .. !changelog.IsOn ? (Tool[])[] : [new("add_to_changelog", "Writes one change to CHANGELOG.md, in the right place and form. The only way to change that file. Use it once for every change that a user of the project notices, when the work is done.",
-            [new("kind", string.Join(", ", Changelog.Kinds)), new("text", "One sentence for the users of the project: what is different for them now, and not which files or functions changed")], (a, _) =>
+            [new("kind", "What kind of change it is", Choices: Changelog.Kinds), new("text", "One sentence for the users of the project: what is different for them now, and not which files or functions changed")], (a, _) =>
             {
                 if (!files.Changed.Any()) throw new ToolException("You have not changed anything yet. Do the work first.");
                 if (Entries.Count >= 6) throw new ToolException("That is enough for one task.");
@@ -288,6 +294,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
         files.Claim(full);
         await permissions.Demand(who, "edit", Workspace.Relative(full), cancel);
         var isNew = !File.Exists(full);
+        if (!isNew && files.Holds(full, content)) return "Nothing changed: the file already has exactly this content. When it does not do what it should, the content has to become different; look at what the last test said.";
         // Some models forget to say that it is only for trying, and leave a row of these behind.
         var isScratch = isNew && IsScratch(full);
         if (isNew && CopyOf(content, _started) is { } original) throw new ToolException($"Not written: this is {original} once more under another name, and that one works already. Change {original} with edit_file, one part at a time. The name of the file does not matter, also when your instructions say another one.");
@@ -375,6 +382,7 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
     /// <summary>Removes the temporary files. What was built with them has to be built once more.</summary>
     public void CleanUp()
     {
+        StopServer();
         foreach (var file in files.CleanUp())
             if (Path.GetExtension(file).ToLowerInvariant() is ".cs" or ".java" or ".kt" or ".go" or ".rs" or ".cpp" or ".c" or ".ts" && files.Changed.Any()) _unchecked.Add($"(the temporary {Workspace.Relative(file)} was removed)");
     }
@@ -432,6 +440,102 @@ sealed class Toolbox(FileSession files, Permissions permissions, Options options
             try { action(); return null; }
             catch (Exception e) when (e is JsonException or XmlException) { return e.Message; }
         }
+    }
+
+    /// <summary>
+    /// The tools for one task. A small model chooses worse with every tool it sees, so what this task cannot need is left out:
+    /// the web without a reason to look something up, a server in a project that has none, a starter where there is code already.
+    /// </summary>
+    /// <returns>The tools, and the names of what was left out.</returns>
+    public (List<Tool> Tools, List<string> Hidden) For(string assignment, bool canWrite)
+    {
+        _assignment = assignment;
+        List<Tool> all = [.. Reading(), .. canWrite ? Working() : []];
+        var files = Workspace.Infos().Take(2000).Select(f => f.Name.ToLowerInvariant()).ToList();
+        var site = Regex.IsMatch(assignment, @"\b(web ?site|web ?app|web ?page|site|server|api|endpoint|route|pages?|http|html|razor|blazor|mvc|asp\.?net|flask|django|fastapi|express|next\.?js|vite|react|vue|svelte|php|laravel|localhost|port|browser|frontend|backend|form|login)\b", RegexOptions.IgnoreCase)
+            || files.Any(f => Regex.IsMatch(f, @"\.(cshtml|razor|html?|php|jsx|tsx|vue|svelte)$|^(package\.json|manage\.py|composer\.json|docker-compose\.ya?ml|dockerfile)$"));
+        var web = Regex.IsMatch(assignment, @"\b(web|internet|online|download|url|https?|docs?|documentation|look ?up|search for|find out|newest|latest|current version|library|package|bootstrap|cdn|nuget|npm|pip)\b", RegexOptions.IgnoreCase);
+        var starter = files.Count < 4 || library.StarterFor(assignment) != null;
+        var hidden = all.Select(t => t.Info.Name).Where(name => name switch
+        {
+            "start_server" or "stop_server" => !site,
+            "read_web_page" => !site && !web,
+            "web_search" or "download_file" => !web,
+            "use_starter" => !starter,
+            _ => false,
+        }).ToList();
+        return ([.. all.Where(t => !hidden.Contains(t.Info.Name))], hidden);
+    }
+
+    string _assignment = "";
+    readonly HashSet<string> _warnedToKeep = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether the assignment is about this file, and does not speak of removing anything. A small model sometimes moves the code
+    /// into its own test and deletes the file it came from.
+    /// </summary>
+    internal static bool IsAbout(string assignment, string file) =>
+        Regex.IsMatch(assignment, $@"(?<![\w.\-]){Regex.Escape(Path.GetFileName(file))}(?![\w\-]|\.\w)", RegexOptions.IgnoreCase)
+        && !Regex.IsMatch(assignment, @"\b(delete|remove|rename|move|merge|split|replace|get rid of|slet|fjern|omdøb|flyt)\b", RegexOptions.IgnoreCase);
+
+    Shell.Server? _server;
+    // Only for asking whether a site on this PC answers yet. A site under test has a certificate that nobody signed.
+    static readonly HttpClient Local = new(new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(5) };
+
+    /// <summary>Stops the server of this task. Returns what it printed, or null when there was none.</summary>
+    public string? StopServer()
+    {
+        if (Interlocked.Exchange(ref _server, null) is not { } server) return null;
+        var said = server.Output;
+        server.Dispose();
+        report("  server stopped");
+        return said;
+    }
+
+    async Task<string> StartServer(ToolArguments a, CancellationToken cancel)
+    {
+        var command = a["command"].Trim();
+        if (Shell.NotPowerShell(command) is { } hint) throw new ToolException(hint);
+        if (Shell.Missing(command) is { } missing) throw new ToolException($"Not started: {missing} is not installed on this PC. {Docker.Advice}");
+        var url = a.Optional("url")?.Trim();
+        if (url is { Length: > 0 } && !(Uri.TryCreate(url, UriKind.Absolute, out var given) && given.Scheme is "http" or "https" && given.IsLoopback)) throw new ToolException("The url has to be an address on this PC, such as http://localhost:5000.");
+        await permissions.Demand(who, "command", command, cancel);
+        StopServer();
+        report($"$ {command}  (in the background)");
+        var server = _server = new Shell.Server(command, Workspace.Root);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            // Building comes first, and that can take a while.
+            while (clock.Elapsed.TotalSeconds < 120)
+            {
+                await Task.Delay(500, cancel);
+                if (server.HasStopped)
+                {
+                    await Task.Delay(300, cancel);   // its last words
+                    var said = StopServer() ?? "";
+                    report("  it stopped by itself");
+                    return $"Error: it did not keep running. Repair what it says, or use run_command when it is no server.\n{Shell.Shorten(said, 6000)}";
+                }
+                var answers = Shell.Listens(server.Output) is { } told ? (url is { Length: > 0 } ? url : told) : null;
+                if (url is { Length: > 0 } && answers == null) answers = await Answers(url, cancel) ? url : null;
+                // It said so, or it answered. With an address the answer is asked for, so that the first page does not come too early.
+                if (answers == null || answers != "" && !await Answers(answers, cancel) && clock.Elapsed.TotalSeconds < 110) continue;
+                _unchecked.Clear();
+                report($"  runs{(answers == "" ? "" : $" at {answers}")} after {clock.Elapsed.TotalSeconds:F0} s");
+                return $"It runs in the background{(answers == "" ? "" : $", at {answers}")}. Look at its pages with read_web_page{(answers == "" ? "" : $", such as {answers}/")}, and at every page that you made or changed. stop_server gives what it printed. It is stopped by itself when you finish.\nWhat it printed so far:\n{Shell.Shorten(server.Output, 3000)}";
+            }
+            var output = StopServer() ?? "";
+            return $"Error: after two minutes it still did not answer{(url is { Length: > 0 } ? $" at {url}" : "")}, so it is stopped. Give the address it listens on as url, and the same port in the command.\n{Shell.Shorten(output, 6000)}";
+        }
+        catch (OperationCanceledException) { StopServer(); throw; }
+    }
+
+    static async Task<bool> Answers(string url, CancellationToken cancel)
+    {
+        // Any answer will do, also "not found": then it is there.
+        try { using var response = await Local.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancel); return true; }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !cancel.IsCancellationRequested) { return false; }
     }
 
     async Task<string> RunCommand(ToolArguments a, CancellationToken cancel)

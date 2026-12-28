@@ -11,6 +11,7 @@ updater and the meters use Windows directly.
 
 | Folder | What is in it |
 |---|---|
+| `Online` | the models of Claude, OpenAI, Gemini and own servers: `Wire` is how each wants its requests, `OnlineClient` sends them, `Ledger` counts the costs, `Access` holds keys and what the user agreed to |
 | `Engine` | `ModelEngine` runs the model, `ChatFormat` speaks the language of each family, `Gguf` reads what a model says about itself, `Downloads` |
 | `Agents` | `Agent` is the loop of one mind, `Team` the coordinator and its workers, `Toolbox` their tools; also permissions, shell, git, changelog, MCP |
 | `Memory` | wishes, style, sessions, and the library of texts |

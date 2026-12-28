@@ -71,13 +71,17 @@ by the model, costs no tokens, and only reads again what changed.
 | `/diff`, `/commit` | what changed; commit exactly the files of the work |
 | `/init`, `/readme` | study the project and write AGENTS.md and README.md |
 | `/review`, `/test`, `/fix`, `/explain` | ready-made requests |
+| `/audit`, `/audit the login`, `/audit open` | study the project and write a report; see [below](#an-audit-of-the-project) |
 | `/changelog on` | from now on every change goes into CHANGELOG.md. `/changelog release 1.2.0` closes a version |
 | `/style`, `/think` | how your code should look; how much everybody thinks |
 | `/memory`, `/remember`, `/forget` | what aic knows about you and the project |
-| `/new`, `/resume`, `/sessions`, `/compact` | conversations |
+| `/new`, `/clear`, `/resume`, `/sessions`, `/compact` | conversations; `/clear` is `/new` that also empties the screen |
 | `/model`, `/get qwen coder` | switch, search and download models |
 | `/settings`, `/theme`, `/output` | everything else: see [Settings](settings/index.md) |
 | `/status`, `/stats`, `/update` | the model, your PC, a new version |
+| `/login`, `/logout` | a key or a login for an [online model](online.md) |
+| `/unload` | take the model out of memory and free the graphics card; `/model` loads one again |
+| `/agents`, `/agents 2` | how many coding agents work at the same time, 1 to 4 |
 | `/mcp`, `/mcp reload` | the MCP servers and their tools; start them again |
 
 ![The commands, with completion](images/commands.png)
@@ -101,3 +105,17 @@ Without `--auto`, commands that need your approval are refused.
 - **Run `/init` once per project**, and correct what it wrote. Every agent reads that file.
 - **Let it be reviewed**: `/review` looks at the changes with fresh eyes.
 - **Install what checks your code**, such as `php` or `node`. Then mistakes go back to the worker by themselves.
+
+## An audit of the project
+
+`/audit` lets the team study the project and writes one report in Markdown: mistakes, security, speed, and what is hard to maintain. It only looks, and changes nothing.
+
+- `/audit` takes the whole project. It first tells you how many files and areas that is, as it can take a long time. You can start, name a part instead, or cancel.
+- `/audit the login` or `/audit @Agents/Mcp.cs` takes only that part, and starts at once.
+- It asks where the report goes: with the conversation (the standard, outside the project, so nothing lands in git), in the project, or a folder or `.md` file that you type. The file is called `audit-2026-12-28.md`, and nothing is ever overwritten.
+- The coordinator divides the work into areas, at most twelve, and gives each to an auditor with a fresh context. As many work at the same time as you have coding agents; the others wait.
+- Every finding names a file and a line. The program looks whether they exist: what does not is sent back once, and after that listed under "Not checked".
+- A small model sometimes only says that it starts the auditors, or gives the report as an answer without saving it. The program then does it itself: it starts one auditor per folder, and saves the answer as the report.
+- `/audit open` opens the last report. After an audit you can simply say "repair the high ones".
+
+The report is made by the model, so it can be wrong, and a better model makes a better report. It says which model made it, what was looked at, and what was not.

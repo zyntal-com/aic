@@ -6,6 +6,7 @@
 |---|---|
 | [Model](model.md) | the model, its context and memory |
 | [Agents](agents.md) | the team, questions, the map of the code, thinking |
+| [Online](online.md) | models of Claude, OpenAI, Gemini or your own server |
 | [Permissions](permissions.md) | what they may do by themselves |
 | [Style](style.md) | how your code should look, for every language |
 | [Git & docs](git-and-docs.md) | commits, changelog and README |
@@ -58,15 +59,21 @@ all of them back, remove the file.
 | [`formatters`](tools.md#format-a-file-after-every-change) | Format a file after every change | Tools |
 | [`gitCommits`](git-and-docs.md#commit-after-the-work) | Commit after the work | Git & docs |
 | [`inNormalMemory`](model.md#part-in-normal-memory) | Part in normal memory | Model |
+| [`keysFromEnvironment`](online.md#use-keys-from) | Use keys from | Online |
 | [`layout`](look.md#header-and-input) | Header and input | Look |
 | [`learnPreferences`](memory.md#learn-from-what-you-say) | Learn from what you say | Memory |
 | [`maxSteps`](agents.md#most-steps-per-task) | Most steps per task | Agents |
 | [`maxVramGb`](model.md#memory-limit-in-gb) | Memory limit in GB | Model |
 | [`mcpServers`](tools.md#mcp-servers) | MCP servers | Tools |
 | [`model`](model.md#model) | Model | Model |
+| [`loadModelAtStart`](model.md#load-it-at-start) | Load it at start | Model |
+| [`toolCalls`](model.md#way-of-calling-tools) | Way of calling tools | Model |
+| [`modelPerRole`](online.md#who-uses-what) | Who uses what | Online |
+| [`onlineEffort`](online.md#how-much-they-think) | How much they think | Online |
+| [`onlineServer`](online.md#your-own-server) | Your own server | Online |
 | [`modelFolders`](model.md#folders-with-models) | Folders with models | Model |
 | [`output`](look.md#how-much-you-see) | How much you see | Look |
-| [`parallelTasks`](agents.md#tasks-at-the-same-time) | Tasks at the same time | Agents |
+| [`parallelTasks`](agents.md#coding-agents-at-the-same-time) | Coding agents at the same time | Agents |
 | [`permissions`](permissions.md#change-files-run-commands-read-web-pages-use-mcp-tools) | Change files, run commands, read web pages, use MCP tools | Permissions |
 | [`questions`](agents.md#when-in-doubt) | When in doubt | Agents |
 | [`readStep`](model.md#read-step) | Read step | Model |
@@ -74,6 +81,7 @@ all of them back, remove the file.
 | [`resumeAtStart`](memory.md#go-on-with-the-last-one-at-start) | Go on with the last one at start | Memory |
 | [`selfCheck`](agents.md#check-own-work-at-the-end) | Check own work at the end | Agents |
 | [`sessionFolder`](memory.md#kept-in) | Kept in | Memory |
+| [`spendingLimit`](online.md#ask-at-this-many-dollars) | Ask at this many dollars | Online |
 | [`splash`](look.md#logo-at-the-start) | Logo at the start | Look |
 | [`systemStats`](look.md#meters-in-the-status-line) | Meters in the status line | Look |
 | [`systemWarnings`](look.md#warn-when-almost-full) | Warn when almost full | Look |

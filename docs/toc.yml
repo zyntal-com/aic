@@ -6,6 +6,8 @@
   href: using.md
 - name: Models
   href: models.md
+- name: Online models
+  href: online.md
 - name: Results
   href: results.md
 - name: Settings

@@ -11,6 +11,8 @@ record RemoteModel(string Id, long Downloads, int Likes, DateTimeOffset Updated,
     public Fit Fit => ModelKind.Judge(Architecture, Template);
 }
 
+/// <param name="Name">The file, or the first one of a model that comes in parts.</param>
+/// <param name="Size">Of all parts together.</param>
 record RemoteFile(string Name, long Size);
 
 /// <summary>A download that will not work the next time either.</summary>
@@ -73,8 +75,16 @@ static class HuggingFace
     {
         if (!IsRepository(repository)) throw new ArgumentException("Write the model as owner/name, as on huggingface.co.");
         using var json = await Json($"https://huggingface.co/api/models/{repository}/tree/main?recursive=true", cancel);
-        return [.. json.RootElement.EnumerateArray().Select(f => new RemoteFile(f.GetProperty("path").GetString()!, f.TryGetProperty("size", out var size) ? size.GetInt64() : 0))
-            .Where(f => Models.IsModel(f.Name) && !Regex.IsMatch(f.Name, @"imatrix|-\d{5}-of-\d{5}", RegexOptions.IgnoreCase)).OrderBy(f => f.Size)];
+        return Together([.. json.RootElement.EnumerateArray().Select(f => new RemoteFile(f.GetProperty("path").GetString()!, f.TryGetProperty("size", out var size) ? size.GetInt64() : 0))]);
+    }
+
+    /// <summary>The models among these files, the smallest first. One in parts is one model, and only when all its parts are there.</summary>
+    internal static List<RemoteFile> Together(List<RemoteFile> files)
+    {
+        var sizes = files.GroupBy(f => f.Name).ToDictionary(g => g.Key, g => g.First().Size);
+        return [.. files.Where(f => Models.IsModel(f.Name) && !f.Name.Contains("imatrix", StringComparison.OrdinalIgnoreCase))
+            .Select(f => (File: f, Parts: ModelFile.PartsOf(f.Name))).Where(f => f.Parts.All(sizes.ContainsKey))
+            .Select(f => new RemoteFile(f.File.Name, f.Parts.Sum(p => sizes[p]))).OrderBy(f => f.Size)];
     }
 
     /// <summary>The fingerprint (SHA-256) that Hugging Face keeps of a large file, or null when it cannot be asked now.</summary>
@@ -169,7 +179,7 @@ sealed class Downloads(Options options)
             {
                 if (JsonSerializer.Deserialize<Note>(System.IO.File.ReadAllText(note)) is not { } n || !HuggingFace.IsRepository(n.Repository)) continue;
                 var target = Path.Combine(Folder, Path.GetFileName(n.File));
-                lock (_lock) if (_all.All(d => d.Target != target)) _all.Add(new(n.Repository, n.File, target) { State = DownloadState.Paused, Total = n.Total, Have = System.IO.File.Exists(target + ".part") ? new FileInfo(target + ".part").Length : 0 });
+                lock (_lock) if (_all.All(d => d.Target != target)) _all.Add(new(n.Repository, n.File, target) { State = DownloadState.Paused, Total = n.Total, Have = ModelFile.PartsOf(target).Sum(p => Length(p) + Length(p + ".part")) });
             }
             catch (Exception e) when (e is IOException or JsonException) { /* not ours, or broken; a new download makes it again */ }
     }
@@ -202,9 +212,17 @@ sealed class Downloads(Options options)
         SpinWait.SpinUntil(() => download.State != DownloadState.Busy, 3000);
         lock (_lock) _all.Remove(download);
         if (download.State == DownloadState.Done) return;   // the finished model itself stays
-        System.IO.File.Delete(download.Target + ".part");
+        var parts = ModelFile.PartsOf(download.Target);
+        foreach (var part in parts)
+        {
+            System.IO.File.Delete(part + ".part");
+            // Without the others a part is of no use. A model in one file is only there when it is complete.
+            if (parts.Length > 1) System.IO.File.Delete(part);
+        }
         System.IO.File.Delete(download.Target + ".part.json");
     }
+
+    static long Length(string file) => new FileInfo(file) is { Exists: true } info ? info.Length : 0;
 
     public void PauseAll() { foreach (var d in All) if (d.State is DownloadState.Busy or DownloadState.Waiting) Pause(d); }
 
@@ -231,31 +249,61 @@ sealed class Downloads(Options options)
         }
     }
 
+    /// <summary>Gets all files of a model, one after the other. The note stays until the last one is there, so that it goes on after a restart.</summary>
     static async Task Fetch(Download d, CancellationToken cancel)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(d.Target)!);
-        if (System.IO.File.Exists(d.Target)) return;
-        var part = d.Target + ".part";
+        var (files, targets) = (ModelFile.PartsOf(d.File), ModelFile.PartsOf(d.Target));
+        var whole = d.Total;
+        if (files.Length > 1)
+        {
+            // Known beforehand here: better now than after three of the four parts.
+            var missing = whole - targets.Sum(t => Length(t) + Length(t + ".part"));
+            if (Room(d.Target) is var free && missing > free - (2L << 30)) throw new RefusedException($"there is not enough room on the disk ({free / (double)(1 << 30):F0} GB free)");
+            Files.WriteSafely(d.Target + ".part.json", JsonSerializer.Serialize(new Note(d.Repository, d.File, whole)));
+        }
+        var before = 0L;
+        for (var i = 0; i < files.Length; i++)
+        {
+            await FetchOne(d, files[i], targets[i], before, files.Length > 1 ? whole : 0, cancel);
+            before += Length(targets[i]);
+        }
+        System.IO.File.Delete(d.Target + ".part.json");
+    }
+
+    // A folder on another PC does not say how much room it has.
+    static long Room(string file) => Path.GetPathRoot(file) is { } root && !root.StartsWith(@"\\") ? new DriveInfo(root).AvailableFreeSpace : long.MaxValue;
+
+    /// <param name="earlier">The size of the parts that are there already.</param>
+    /// <param name="all">The size of all parts together, or 0 for a model in one file.</param>
+    static async Task FetchOne(Download d, string file, string target, long earlier, long all, CancellationToken cancel)
+    {
+        if (System.IO.File.Exists(target)) return;
+        var part = target + ".part";
+        var (have, total) = (0L, all > 0 ? 0 : d.Total);
+        void Tell() => (d.Have, d.Total) = (earlier + have, all > 0 ? all : total);
         var reached = 0L;
         for (var attempt = 1; ; attempt++)
             try
             {
-                d.Have = System.IO.File.Exists(part) ? new FileInfo(part).Length : 0;
-                if (d.Total > 0 && d.Have > d.Total) { System.IO.File.Delete(part); d.Have = 0; }
-                if (d.Total == 0 || d.Have < d.Total)
+                have = Length(part);
+                Tell();
+                if (total > 0 && have > total) { System.IO.File.Delete(part); have = 0; }
+                // Of a part it is not known how large it has to be. Asking for what comes behind the end of a complete one is an error, so the last byte is asked for again.
+                if (total == 0 && have > 0) { using (var open = new FileStream(part, FileMode.Open, FileAccess.Write)) open.SetLength(have - 1); have--; }
+                if (total == 0 || have < total)
                 {
-                    using var response = await HuggingFace.Get(HuggingFace.Address(d.Repository, d.File), d.Have > 0 ? d.Have : null, null, cancel);
-                    if (response.StatusCode != HttpStatusCode.PartialContent) d.Have = 0;
-                    d.Total = d.Have + (response.Content.Headers.ContentLength ?? throw new IOException("Hugging Face does not say how large it is."));
-                    // A folder on another PC does not say how much room it has.
-                    var free = Path.GetPathRoot(d.Target) is { } root && !root.StartsWith(@"\\") ? new DriveInfo(root).AvailableFreeSpace : long.MaxValue;
-                    if (d.Total - d.Have > free - (2L << 30)) throw new RefusedException($"there is not enough room on the disk ({free / (double)(1 << 30):F0} GB free)");
-                    Files.WriteSafely(part + ".json", JsonSerializer.Serialize(new Note(d.Repository, d.File, d.Total)));
+                    using var response = await HuggingFace.Get(HuggingFace.Address(d.Repository, file), have > 0 ? have : null, null, cancel);
+                    if (response.StatusCode != HttpStatusCode.PartialContent) have = 0;
+                    total = have + (response.Content.Headers.ContentLength ?? throw new IOException("Hugging Face does not say how large it is."));
+                    var free = Room(target);
+                    if (total - have > free - (2L << 30)) throw new RefusedException($"there is not enough room on the disk ({free / (double)(1 << 30):F0} GB free)");
+                    if (all == 0) Files.WriteSafely(part + ".json", JsonSerializer.Serialize(new Note(d.Repository, d.File, total)));
 
-                    await using var output = new FileStream(part, d.Have > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20);
+                    await using var output = new FileStream(part, have > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20);
                     await using var input = await response.Content.ReadAsStreamAsync(cancel);
                     var buffer = new byte[1 << 20];
-                    var (clock, before) = (Stopwatch.StartNew(), d.Have);
+                    var (clock, before) = (Stopwatch.StartNew(), have);
                     while (true)
                     {
                         // A connection that says nothing for a minute is broken.
@@ -266,32 +314,32 @@ sealed class Downloads(Options options)
                         catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { throw new IOException("the connection was lost"); }
                         if (count == 0) break;
                         await output.WriteAsync(buffer.AsMemory(0, count), cancel);
-                        d.Have += count;
+                        have += count;
+                        Tell();
                         if (clock.ElapsedMilliseconds < 1000) continue;
-                        var now = (d.Have - before) / clock.Elapsed.TotalSeconds;
+                        var now = (have - before) / clock.Elapsed.TotalSeconds;
                         d.Speed = d.Speed == 0 ? now : d.Speed * 0.7 + now * 0.3;
-                        (before, clock) = (d.Have, Stopwatch.StartNew());
+                        (before, clock) = (have, Stopwatch.StartNew());
                     }
                 }
-                if (d.Have != d.Total) throw new IOException("the connection was lost");
-                await using (var check = System.IO.File.OpenRead(part)) if (Gguf.Read(check) == null) throw new InvalidDataException();
+                if (have != total) throw new IOException("the connection was lost");
+                await using (var check = System.IO.File.OpenRead(part)) if (!Gguf.IsGguf(check)) throw new InvalidDataException();
                 // A download that went on after a pause may hold a piece of another version, or a piece that broke on the way. The start of the file does not show that.
-                if (await HuggingFace.Fingerprint(d.Repository, d.File, cancel) is { } wanted)
+                if (await HuggingFace.Fingerprint(d.Repository, file, cancel) is { } wanted)
                 {
                     bool same;
                     await using (var whole = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan | FileOptions.Asynchronous))
                         same = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(whole, cancel)).Equals(wanted, StringComparison.OrdinalIgnoreCase);
                     if (!same) { System.IO.File.Delete(part); throw new RefusedException("the file is not the same as the one on Hugging Face, so it was thrown away. Download it again"); }
                 }
-                System.IO.File.Move(part, d.Target, overwrite: true);
-                System.IO.File.Delete(part + ".json");
+                System.IO.File.Move(part, target, overwrite: true);
                 return;
             }
             catch (InvalidDataException) { System.IO.File.Delete(part); throw new RefusedException("the file is not a model"); }
             // A connection that breaks is normal for such large files. Every bit of progress gives new chances.
             catch (Exception e) when (e is not RefusedException && e is (IOException or HttpRequestException) && !cancel.IsCancellationRequested)
             {
-                if (d.Have > reached) (reached, attempt) = (d.Have, 1);
+                if (have > reached) (reached, attempt) = (have, 1);
                 if (attempt >= 5) throw;
                 d.Speed = 0;
                 await Task.Delay(TimeSpan.FromSeconds(attempt * 3), cancel);

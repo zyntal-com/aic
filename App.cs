@@ -4,12 +4,13 @@ using System.Text.RegularExpressions;
 using AiCoding.Agents;
 using AiCoding.Engine;
 using AiCoding.Memory;
+using AiCoding.Online;
 using AiCoding.Ui;
 
 namespace AiCoding;
 
 /// <summary>Ties everything together: loads the model, reads what the user types and carries out the commands.</summary>
-sealed class App : IDisposable
+sealed partial class App : IDisposable
 {
     record Command(string Name, string Hint, string Description, Func<string, Task> Run, Func<IEnumerable<Suggestion>>? Values = null);
 
@@ -53,7 +54,10 @@ sealed class App : IDisposable
         _downloads.FindUnfinished();
         _sessions = new SessionStore(_workspace, options);
         _session = _sessions.Start();
+        _access = new(options, _session.Store);
         _screen = new Screen(interactive) { Tasks = TaskLines, Status = StatusLine, Mode = ModeLine, Header = Header, Suggest = Suggest, Pages = Pages, OnTyped = Remember };
+        _ledger = new(options, interactive ? async (question, cancel) => await _screen.Ask(question, cancel) != Answer.No : null);
+        _online = new(options, _access, _ledger);
         _permissions = new Permissions(options, _screen.Ask, _screen.Interactive, () => _git.IsPlain);
         _screen.OnEscape = () => { if (_userCommand is { } mine) { try { mine.Cancel(); } catch (ObjectDisposedException) { } return; } if (_team?.Interrupt() != true && _team?.Tasks.Any(t => !t.IsOver) == true) Say("Workers go on. Use /stop to stop them.", Color.Dim); };
         _screen.OnSwitchMode = () => _permissions.Mode = (Mode)(((int)_permissions.Mode + 1) % 3);
@@ -90,7 +94,7 @@ sealed class App : IDisposable
 
         static IEnumerable<(string, string)> Head(WorkItem t)
         {
-            yield return ($"{(t.State == State.Running ? Theme.Frame(Environment.TickCount64 / 1000.0) + " " + t.Activity.Doing : t.State.ToString().ToLowerInvariant())} · {t.Role.Name} · step {t.Activity.Steps} · {Time(t.Clock.Elapsed)} · {(t.Activity.Lane?.Length ?? 0) / 1000.0:F1}k context · {t.Activity.Lane?.Speed ?? 0:F0} t/s{(t.Files.Changed.Any() ? $" · changed {string.Join(", ", t.Files.Changed)}" : "")}", t.State == State.Running ? Color.Busy : Color.Dim);
+            yield return ($"{(t.State == State.Running ? Theme.Frame(Environment.TickCount64 / 1000.0) + " " + t.Activity.Doing : t.State.ToString().ToLowerInvariant())} · {t.Role.Name} · step {t.Activity.Steps} · {Time(t.Clock.Elapsed)} · {(t.Activity.Seat?.Length ?? 0) / 1000.0:F1}k context{(t.Activity.Seat?.Speed > 0 ? $" · {t.Activity.Seat.Speed:F0} t/s" : "")}{(t.Files.Changed.Any() ? $" · changed {string.Join(", ", t.Files.Changed)}" : "")}", t.State == State.Running ? Color.Busy : Color.Dim);
             var plan = t.Toolbox?.Plan ?? [];
             var current = plan.ToList().FindIndex(p => !p.IsOver);
             for (var i = 0; i < plan.Count; i++) yield return ($"  {plan[i].Mark(i == current)} {i + 1}. {plan[i].Shown}", plan[i].IsOver ? Color.Dim : i == current ? Color.Task(t.Id) : Color.Text);
@@ -103,40 +107,71 @@ sealed class App : IDisposable
 
     async Task Load()
     {
-        var file = _models.Find(_options.Model);
-        if (file == null)
+        // First what may be refused or missing, so that a model that works is not given up for it.
+        var online = await PrepareOnline();
+        ModelFile? file = null;
+        if (!Catalog.IsOnline(_options.Model))
         {
-            if (_models.All() is not [var first, ..]) throw new InvalidOperationException("No model was found. Start aic without -p once: it helps you to get one. Or add your folder with models to modelFolders in options.json.");
-            if (_options.Model != "") Say($"The model \"{_options.Model}\" was not found.", Color.Warning);
-            file = first;
+            file = _models.Find(_options.Model);
+            if (file == null)
+            {
+                if (_models.All() is not [var first, ..]) throw new InvalidOperationException("No model was found. Start aic without -p once: it helps you to get one. Or add your folder with models to modelFolders in options.json.");
+                if (_options.Model != "") Say($"The model \"{_options.Model}\" was not found.", Color.Warning);
+                file = first;
+            }
         }
-        Say($"Loading {file.Name} ({file.SizeGb:F1} GB)...", Color.Dim);
-        var before = _team;
-        before?.Dispose();
-        _engine?.Dispose();
-        (_team, _engine) = (null, null);
-        var clock = Stopwatch.StartNew();
-        _engine = await Task.Run(() => new ModelEngine(file, _options, Team.LanesFor(_options)));
+        var before = _unloaded = _team ?? _unloaded;
+        _team?.Dispose();
+        (_team, _seats) = (null, null);
+        // Only the online models changed: what is on the graphics card can stay.
+        var stays = file != null && _engine?.File.Path == file.Path && Needs.IsSameEngine(_loaded);
+        if (!stays)
+        {
+            _engine?.Dispose();
+            _engine = null;
+        }
+        if (file != null && !stays)
+        {
+            Say($"Loading {file.Name} ({file.SizeGb:F1} GB)...", Color.Dim);
+            var clock = Stopwatch.StartNew();
+            _loading = true;
+            try { _engine = await Task.Run(() => new ModelEngine(file, _options, Team.LanesFor(_options))); }
+            finally { _loading = false; }
+            Say($"Ready in {clock.Elapsed.TotalSeconds:F0} s: {_engine.ContextSize / 1024}k context, {_engine.VramGb:F1} GB of graphics memory, on {_engine.Device}.", Color.Dim);
+            foreach (var warning in Warnings(_engine, _options)) Say(warning, Color.Warning);
+        }
+        _seats = new(_options, _engine, _online, online);
+        if (stays) await _seats.Clear();
+        _unloaded = null;
         _team = NewTeam(before);
-        _loaded = Needs;
-        Say($"Ready in {clock.Elapsed.TotalSeconds:F0} s: {_engine.ContextSize / 1024}k context, {_engine.VramGb:F1} GB of graphics memory, on {_engine.Device}.", Color.Dim);
-        foreach (var warning in Warnings(_engine, _options)) Say(warning, Color.Warning);
+        (_loaded, _rolesBefore) = (Needs, new(_options.ModelPerRole));
+        foreach (var model in online.Values)
+            Say($"{model.Name}: {(_access.GoesTo(model.Service) is { Length: > 0 } place ? $"online, at {place}" : $"on this PC, at {_access.Server}")}{(model.PriceNow(0, DateOnly.FromDateTime(DateTime.Now)) is { } price ? $". A million tokens cost ${price.Input:0.##} to read and ${price.Output:0.##} to write; aic asks at ${_options.SpendingLimit:0.##}" : "")}.", Color.Dim);
+        if (online.Count > 0) Say($"Works with: {WhoUsesWhat()}.", Color.Dim);
     }
 
     // Tasks of the team before stay, so that they can still be undone and committed.
-    Team NewTeam(Team? before) => new(_engine!, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers, _map, before);
+    Team NewTeam(Team? before) => new(_seats!, _options, _workspace, _library, _memory, _style, _git, _permissions, _session, _screen, _servers, _map, before);
 
     /// <summary>The team, for what needs one. Without a model there is none.</summary>
     Team Working => _team ?? throw new InvalidOperationException("There is no model loaded. Choose one with /model, or change /settings.");
 
     /// <summary>What the model was loaded with. When this changes, it has to be loaded again.</summary>
-    (string, int, string, int, int, int, double) Needs => (_options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.InNormalMemory, _options.Temperature);
-    (string Model, int Context, string Precision, int Step, int Tasks, int InNormalMemory, double Temperature) _loaded;
+    /// <param name="Roles">The online models per role, and the address of the own server.</param>
+    sealed record Loaded(string Model, int Context, string Precision, int Step, int Tasks, int InNormalMemory, double Temperature, string ToolCalls, string Roles)
+    {
+        public bool IsSameEngine(Loaded? other) => other != null && this with { Roles = "" } == other with { Roles = "" };
+    }
+
+    Loaded Needs => new(_options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.InNormalMemory, _options.Temperature, _options.ToolCalls,
+        $"{System.Text.Json.JsonSerializer.Serialize(_options.ModelPerRole)}{_options.OnlineEffort}|{_options.OnlineServer}");
+    Loaded? _loaded;
+    Dictionary<string, string> _rolesBefore = [];
 
     public static IEnumerable<string> Warnings(ModelEngine engine, Options options)
     {
         if (engine.ContextSize < options.ContextSize) yield return $"This model only supports {engine.TrainedContext / 1024}k of context, less than the {options.ContextSize / 1024}k you want.";
-        if (Team.MostAtOnce(options, engine.ContextSize) is var most && most < options.ParallelTasks) yield return $"With {engine.ContextSize / 1024}k of context, {(most == 1 ? "one task works" : $"{most} tasks work")} at a time, so that each has enough room. The others wait for their turn.";
+        if (Team.MostAtOnce(options, engine.ContextSize) is var most && most < options.ParallelTasks) yield return $"With {engine.ContextSize / 1024}k of context, {(most == 1 ? "one coding agent works" : $"{most} coding agents work")} at a time instead of {options.ParallelTasks}, so that each has enough room. The other tasks wait for their turn.";
         if (engine.VramGb > options.MaxVramGb) yield return $"This is more than your limit of {options.MaxVramGb} GB. Choose a smaller version of this model, or a smaller context in /settings.";
         if (options.InNormalMemory > 0) yield return $"{options.InNormalMemory}% of the model is in normal memory, so it is slower. With 0 at \"Part in normal memory\" in /settings everything is on the graphics card.";
         if (engine.FreeVramGb > 0 && engine.VramGb > engine.FreeVramGb) yield return $"Only {engine.FreeVramGb:F1} GB was free, so a part went to normal memory and it will be slow. Close other programs that use the graphics card.";
@@ -168,11 +203,11 @@ sealed class App : IDisposable
             foreach (var server in _servers) server.Dispose();
             _servers.Clear();
             await ConnectServers();
-            if (_team != null && _engine != null)
+            if (_team != null && _seats != null)
             {
                 // The team knows its tools from the beginning, so it begins again, with what was said so far.
                 _team.Dispose();
-                for (var i = 0; i < Team.LanesFor(_options); i++) await _engine.Clear(_engine[i]);
+                await _seats.Clear();
                 _team = NewTeam(_team);
             }
         }
@@ -192,13 +227,21 @@ sealed class App : IDisposable
         // Made ready while the model loads. It says so when it is of no use in this project.
         if (_map.IsOn) InBackground(() => { if (!_map.Works) Say(_map.Problem, Color.Dim); return Task.CompletedTask; });
         await ConnectServers();
-        if (_models.All().Count == 0)
+        if (_models.All().Count == 0 && !Catalog.IsOnline(_options.Model))
         {
             await _screen.EndSplash();
             if (!await FirstModel()) return 0;
         }
         // A setting that does not work must not close the door to the settings.
-        try { await Load(); }
+        try
+        {
+            if (_options.LoadModelAtStart) await Load();
+            else
+            {
+                await _screen.EndSplash();
+                await ModelAtStart();
+            }
+        }
         catch (Exception e) when (e is not OutOfMemoryException) { Say($"The model could not be loaded: {e.Message}\nChoose another one with /model, or a smaller context in /settings.", Color.Error); }
         await _screen.EndSplash();
         _ = LookForUpdate();
@@ -216,24 +259,68 @@ sealed class App : IDisposable
         return 0;
     }
 
+    /// <summary>Asks which model to begin with. Comes back until one is loaded, so that a download can be waited for here.</summary>
+    async Task ModelAtStart()
+    {
+        var at = 0;
+        while (_team == null)
+        {
+            var last = Catalog.Find(_options.Model) is { } far ? (far.Name, About: $"The model of the last time, online at {(_access.GoesTo(far.Service) is { Length: > 0 } place ? place : "your own server")}.")
+                : _models.Find(_options.Model) is { } near ? (near.Name, About: $"The model of the last time, {near.SizeGb:F1} GB.") : ((string Name, string About)?)null;
+            var busy = _downloads.All.Count(d => d.State is DownloadState.Busy or DownloadState.Waiting);
+            List<MenuItem> choices =
+            [
+                .. last == null ? (MenuItem[])[] : [new($"{(Catalog.IsOnline(_options.Model) ? "Use" : "Load")} {last.Value.Name}", "", last.Value.About)],
+                new("Choose another model", "", "From the ones on this PC."),
+                new(busy > 0 ? $"Look at the downloads ({busy})" : "Download a new model", "", busy > 0 ? "Choose \"use it\" there when it is here." : "The ones tried with aic, or search on Hugging Face."),
+                new("Use an online model", "", "Claude, OpenAI, Gemini, your ChatGPT plan, or your own server such as LM Studio."),
+                new("Start without a model", "", "For the settings, or to look around. /model loads one later."),
+                new($"Coding agents: {_options.ParallelTasks}", "", $"Enter changes it, from 1 to 4. {AboutAgents(_options.ParallelTasks)}"),
+            ];
+            var chosen = _screen.Choose("Which model?", choices, at);
+            // Escape is "not now".
+            var choice = chosen < 0 ? 4 : chosen + (last == null ? 1 : 0);
+            try
+            {
+                if (choice == 5)
+                {
+                    // Chosen here it costs nothing: the model is not loaded yet.
+                    _options.ParallelTasks = _options.ParallelTasks % 4 + 1;
+                    _options.Save();
+                    at = chosen;
+                }
+                else if (choice == 0) await Load();
+                else if (choice == 1) await OpenModels("Installed");
+                else if (choice == 2) await OpenModels(busy > 0 ? "Downloads" : "Recommended");
+                else if (choice == 3) await OpenModels("Online");
+                else break;
+            }
+            // The list comes back, to choose another one.
+            catch (Exception e) when (e is not OutOfMemoryException) { Say($"The model could not be loaded: {e.Message}", Color.Error); }
+        }
+        if (_team == null) Say("No model is loaded. Choose one with /model.", Color.Warning);
+    }
+
     /// <summary>The first start: helps to get a model, and waits until it is there.</summary>
     /// <returns>False when the user wants to leave.</returns>
     async Task<bool> FirstModel()
     {
         _screen.PrintBox("welcome", """
-            aic runs completely on your own graphics card, so it needs a model: one large file from Hugging Face. No account is needed.
+            aic runs on your own graphics card, so it needs a model: one large file from Hugging Face. No account is needed.
             Choose a model below, and press Enter on the first one in the list. It is about 7.5 GB, and the best in our tests for a card with 12 GB or more.
             Do you have .gguf models already? Then add their folder.
+            Without a good graphics card: an online model works too. That needs a key or a login, and your code goes to that company.
             """, Color.Accent);
         // A download of the last time goes on by itself.
         foreach (var d in _downloads.All.Where(d => d.State == DownloadState.Paused)) _downloads.Start(d.Repository, d.File, d.Total);
-        while (_models.All().Count == 0)
+        while (_models.All().Count == 0 && !Catalog.IsOnline(_options.Model))
         {
             if (_downloads.All.All(d => d.State is not (DownloadState.Busy or DownloadState.Waiting)))
-                switch (_screen.Choose("There is no model yet", [new("Choose a model", "", "aic starts by itself when it is downloaded."), new("Add a folder with models", "", "In the settings, at \"Folders with models\"."), new("Leave aic")]))
+                switch (_screen.Choose("There is no model yet", [new("Choose a model", "", "aic starts by itself when it is downloaded."), new("Add a folder with models", "", "In the settings, at \"Folders with models\"."), new("Use an online model", "", "Claude, OpenAI, Gemini, your ChatGPT plan, or your own server."), new("Leave aic")]))
                 {
                     case 0: await OpenModels("Recommended"); break;
                     case 1: _screen.OpenPanel("aic settings", new SettingsTabs(_options, _models, _style, _memory, _library, ApplyLook).Build, "Model"); break;
+                    case 2: await OpenModels("Online"); break;
                     default: return false;
                 }
             else if (_screen.Choose("Your model is on its way", [new("Wait for it", "", "aic starts by itself when it is here."), new("Look at the downloads"), new("Leave aic", "", "The download goes on by itself the next time.")]) is var choice && choice == 1) await OpenModels("Downloads");
@@ -371,32 +458,32 @@ sealed class App : IDisposable
     {
         var download = _downloads.Current is { } d ? $"↓ {d.Name}  {d.Describe()}" : "";
         if (_userCommand != null) download = $"$ {Cut(_userRuns.Text, 60)}  {Time(Stopwatch.GetElapsedTime(_userRuns.Since))}, Esc stops it{(download == "" ? "" : $"   {download}")}";
-        if (_team is not { } team || _engine is not { } engine || team.IsIdle && _busySince == 0)
+        if (_team is not { } team || team.IsIdle && _busySince == 0)
         {
             if (download != "") yield return (download, Color.Accent);
             yield break;
         }
         if (team.IsIdle)
         {
-            var (took, wrote) = (Stopwatch.GetElapsedTime(_busySince), engine.Written - _writtenBefore);
+            var (took, wrote) = (Stopwatch.GetElapsedTime(_busySince), Written - _writtenBefore);
             _busySince = 0;
             _ = Task.Run(CommitAfterWork);
             if (took.TotalSeconds > 5) _ = Task.Run(() => Say($"✻ Worked for {Time(took)} · {Amount(wrote)} tokens", Color.Dim));
             yield break;
         }
-        if (_busySince == 0) (_busySince, _writtenBefore) = (Stopwatch.GetTimestamp(), engine.Written);
+        if (_busySince == 0) (_busySince, _writtenBefore) = (Stopwatch.GetTimestamp(), Written);
         var busy = Stopwatch.GetElapsedTime(_busySince);
         // Those that wait come last, so that they do not push a plan out of view.
         var tasks = team.Tasks.Where(t => !t.IsOver).OrderBy(t => t.State == State.Waiting).ToList();
         var working = tasks.Count(t => t.State == State.Running);
-        yield return ($"{Theme.Frame(busy.TotalSeconds)} {(_screen.IsAsking ? "Waiting for your answer" : Words[(int)((busy.TotalSeconds / 12 + _busySince % 1000) % Words.Length)] + "…")} ({Time(busy)} · ↓ {Amount(engine.Written - _writtenBefore)} tokens{(team.CoordinatorBusy ? $" · coordinator {team.Activity.Doing}" : "")})", Color.Busy);
+        yield return ($"{Theme.Frame(busy.TotalSeconds)} {(_screen.IsAsking ? "Waiting for your answer" : Words[(int)((busy.TotalSeconds / 12 + _busySince % 1000) % Words.Length)] + "…")} ({Time(busy)} · ↓ {Amount(Written - _writtenBefore)} tokens{(team.CoordinatorBusy ? $" · coordinator {team.Activity.Doing}" : "")})", Color.Busy);
         if (download != "") yield return (download, Color.Accent);
         foreach (var task in tasks)
         {
             var color = Color.Task(task.Id);
             if (task.State == State.Waiting) { yield return ($"○ {task.Id} {Cut(task.Title, 50)}: waiting{(task.WaitsFor is > 0 and var other ? $" for task {other}" : "")}", Color.Dim); continue; }
-            var (lane, plan) = (task.Activity.Lane, task.Toolbox?.Plan ?? []);
-            yield return ($"● {task.Id} {Cut(task.Title, 40)}: {task.Activity.Doing}  {Time(task.Clock.Elapsed)}{(plan.Count > 0 ? $"  {plan.Count(p => p.IsOver)}/{plan.Count}" : "")}  {(lane?.Length ?? 0) / 1000.0:F1}k  {lane?.Speed ?? 0:F0} t/s", color);
+            var (lane, plan) = (task.Activity.Seat, task.Toolbox?.Plan ?? []);
+            yield return ($"● {task.Id} {Cut(task.Title, 40)}: {task.Activity.Doing}  {Time(task.Clock.Elapsed)}{(plan.Count > 0 ? $"  {plan.Count(p => p.IsOver)}/{plan.Count}" : "")}  {(lane?.Length ?? 0) / 1000.0:F1}k{(lane?.Speed > 0 ? $"  {lane.Speed:F0} t/s" : "")}", color);
             // With one or two tasks at work there is room for the whole plan, otherwise only for the step it is at.
             var current = Math.Max(0, plan.ToList().FindIndex(p => !p.IsOver));
             for (var i = 0; i < plan.Count; i++)
@@ -408,7 +495,7 @@ sealed class App : IDisposable
     IEnumerable<string> Welcome()
     {
         var logo = Theme.Logo();
-        yield return $"{logo.Top}   your team of programmers   {Color.Dim}{Updater.Version} · highly experimental";
+        yield return $"{logo.Top}   your team of programmers   {(Updater.IsDeveloperVersion ? $"{Color.Warning}*Developer* {Color.Dim}{Updater.Version.Replace("-dev.", " · ")}" : $"{Color.Dim}{Updater.Version} · highly experimental")}";
         yield return $"{logo.Bottom}   {Color.Dim}{Cut(_workspace.Root, 60)}";
     }
 
@@ -417,17 +504,118 @@ sealed class App : IDisposable
     /// <summary>Stays at the top. The keys are left out when the window is too narrow for them.</summary>
     IReadOnlyList<string> Header(int width) => [.. Frame.Box("", Welcome(), width, Color.Accent, Screen.VisibleWidth(Keys) < width - 6 ? Keys : "")];
 
-    (string, string) ModeLine() => _permissions.Mode switch { Mode.Plan => ("plan · only looks", Color.Accent), Mode.Auto => ("auto · never asks", Color.Warning), _ => ("build", Color.Good) };
+    (string, string) ModeLine()
+    {
+        var (mode, color) = _permissions.Mode switch { Mode.Plan => ("plan · only looks", Color.Accent), Mode.Auto => ("auto · never asks", Color.Warning), _ => ("build", Color.Good) };
+        // How many really work at the same time, which a small context can make fewer than was asked for.
+        var agents = AgentsAtOnce;
+        return ($"{mode} · {agents} {(agents == 1 ? "agent" : "agents")}", color);
+    }
+
+    string? _lastReport;
+    volatile bool _loading;
+    Team? _unloaded;
+
+    /// <summary>Asks where the report goes, warns when it is the whole project, and gives the work to the coordinator.</summary>
+    void StartAudit(string scope)
+    {
+        var audits = Path.Combine(_session.Store, "audits");
+        if (scope.Trim().ToLowerInvariant() == "open")
+        {
+            var last = _lastReport ?? (Directory.Exists(audits) ? Directory.GetFiles(audits, "audit-*.md").OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault() : null);
+            if (last == null || !File.Exists(last)) { Say("There is no report yet. /audit makes one.", Color.Dim); return; }
+            using var notepad = Process.Start(new ProcessStartInfo("notepad.exe", [last]));
+            Say(last, Color.Dim);
+            return;
+        }
+        var team = Working;
+        if (!Free()) return;
+        scope = scope.Trim();
+        if (scope == "" && _screen.Interactive)
+        {
+            // The whole project can be hours of work for the graphics card. The numbers are counted, not guessed.
+            var (files, areas) = Audit.Size(_workspace);
+            var parts = Math.Clamp(areas.Count, 1, Audit.MostAreas);
+            switch (_screen.Choose($"This audits the whole project: about {files} files in {parts} {(parts == 1 ? "area" : "areas")}. It can take a long time{(_seats?.Online.Count > 0 ? $", and costs money for the online models; aic asks at ${_options.SpendingLimit:0.##}" : ", and keeps the graphics card busy")}.",
+                [new("Start", "", "The team looks at everything and changes nothing."), new("Only a part", "", "You say which folder, file or subject."), new("Cancel")]))
+            {
+                case 0: break;
+                case 1:
+                    if (_screen.Prompt("What to audit", "") is not { Length: > 0 } part || part.Trim() == "") return;
+                    scope = part.Trim();
+                    break;
+                default: return;
+            }
+        }
+        var today = DateTime.Now;
+        var target = Audit.FreeName(audits, today);
+        if (_screen.Interactive)
+            switch (_screen.Choose("Where does the report go?",
+                [new("With this conversation", "", $"Outside the project, so nothing lands in git: {target}"), new("In the project", "", Audit.FreeName(_workspace.Root, today)), new("Somewhere else", "", "You type a folder, or a file that ends in .md.")]))
+            {
+                case 0: break;
+                case 1: target = Audit.FreeName(_workspace.Root, today); break;
+                case 2:
+                    if (_screen.Prompt("Folder or file", audits) is not { Length: > 0 } typed || typed.Trim() == "") return;
+                    try { target = Audit.Place(typed, _workspace.Root, today); }
+                    catch (Exception e) when (e is ArgumentException or NotSupportedException or IOException) { Say($"That is no place for a file: {e.Message}", Color.Warning); return; }
+                    break;
+                default: return;
+            }
+        string earlier;
+        try { earlier = _lastReport != null && File.Exists(_lastReport) ? Shell.Shorten(File.ReadAllText(_lastReport), 8000) : ""; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { earlier = ""; }
+        team.Auditing = new Audit(target, scope, WhoUsesWhat());
+        team.OnReport = file => _lastReport = file;
+        Say($"The report goes to {target}", Color.Dim);
+        Ask(Audit.Assignment(scope, AgentsAtOnce, earlier));
+    }
+
+    /// <summary>What a number of coding agents means with this context, for in a list.</summary>
+    string AboutAgents(int wanted)
+    {
+        if (Catalog.IsOnline(Seats.ModelOf(_options, "coder"))) return wanted == 1 ? "One at a time." : $"{wanted} work at the same time. Online that is as fast as one, and each costs its own tokens.";
+        var context = _engine?.ContextSize ?? _options.ContextSize;
+        var fit = Team.MostAtOnce(wanted, context);
+        return fit < wanted ? $"Only {fit} {(fit == 1 ? "fits" : "fit")} in {context / 1024}k of context. Take a larger context in /settings for more."
+            : wanted == 1 ? "One at a time, and the fastest each." : $"{wanted} work at the same time. They share the graphics card, so each is slower.";
+    }
+
+    /// <summary>Sets how many coding agents work at the same time, or asks.</summary>
+    async Task SetAgents(string wanted)
+    {
+        if (!int.TryParse(wanted.Trim(), out var count))
+        {
+            if (wanted.Trim() != "") { Say("Give a number from 1 to 4, or nothing to choose from a list.", Color.Warning); return; }
+            var chosen = _screen.Choose("How many coding agents at the same time?", [.. Enumerable.Range(1, 4).Select(n => new MenuItem($"{n}{(n == _options.ParallelTasks ? "  (now)" : "")}", "", AboutAgents(n)))], _options.ParallelTasks - 1);
+            if (chosen < 0) return;
+            count = chosen + 1;
+        }
+        if (count is < 1 or > 4) { Say("From 1 to 4. More than four would make all of them slow and short of room.", Color.Warning); return; }
+        if (count == _options.ParallelTasks) { Say($"That is what it is: {AboutAgents(count)}", Color.Dim); return; }
+        if (!Free()) return;
+        _options.ParallelTasks = count;
+        _options.Save();
+        // Every agent has a place of its own in the model, so that is loaded again. The conversation stays.
+        if (_team != null) await LoadOrGoBack();
+        Say($"{_options.ParallelTasks} coding {(_options.ParallelTasks == 1 ? "agent" : "agents")}. {AboutAgents(_options.ParallelTasks)}", Color.Dim);
+    }
 
     /// <summary>The model and its context on the left, and this PC on the right.</summary>
     (string, string) StatusLine(int room)
     {
-        if (_engine is not { } engine) return ($"{Color.Dim}loading", _stats?.Line(room - 10) ?? "");
+        var online = OnlineLine();
+        if (_engine is not { } engine)
+        {
+            if (_team == null) return ($"{Color.Dim}{(_loading ? "loading" : "no model · /model loads one")}", _stats?.Line(room - 30) ?? "");
+            var line = $"{Color.Dim}{Cut(WhoUsesWhat(), Math.Max(12, room - 40))} · {(Used + 500) / 1000}k · {online}";
+            return (line, _stats?.Line(room - Screen.VisibleWidth(line) - 2) ?? "");
+        }
         var part = Math.Min(1, engine.Used / (double)engine.ContextSize);   // what still has to be read counts too, and may not fit
         const int bar = 10;
         var full = (int)Math.Ceiling(part * bar);
         var colour = part > 0.85 ? Color.Error : part > 0.6 ? Color.Warning : Color.Good;
-        var context = $"{colour}{new string('▰', full)}{Color.Dim}{new string('▱', bar - full)} {(engine.Used + 500) / 1000}k of {engine.ContextSize / 1024}k";
+        var context = $"{colour}{new string('▰', full)}{Color.Dim}{new string('▱', bar - full)} {(engine.Used + 500) / 1000}k of {engine.ContextSize / 1024}k{(online == "" ? "" : $"{Color.Dim} · {online}")}";
         var name = $"{Color.Dim}{Cut(engine.File.Name, Math.Max(12, room - 24))} · {context}";
         var stats = _stats?.Line(room - Screen.VisibleWidth(name) - 2) ?? "";
         return (stats == "" && Screen.VisibleWidth(name) + 24 < room ? $"{name}{Color.Dim} · {engine.VramGb:F1} GB · /help" : name, stats);
@@ -524,6 +712,7 @@ sealed class App : IDisposable
             new("build", "[request]", "Build mode: changes files, asks before commands", r => Done(() => { SetMode(Mode.Build); if (r != "") Ask(r); })),
             new("auto", "[request]", "Auto mode: never asks anything", r => Done(() => { SetMode(Mode.Auto); if (r != "") Ask(r); })),
             new("model", "[name]", "All models: switch, search and download", ChooseModel, () => _models.All().Select(m => new Suggestion(m.Name, m.Name, $"{m.SizeGb:F1} GB"))),
+            new("unload", "", "Take the model out of memory and free the graphics card", _ => Done(() => Unload())),
             new("get", "[words]", "Search for a model on Hugging Face and download it", r => OpenModels("Search", r)),
             new("tasks", "", "All tasks and what they changed", _ => Done(ShowTasks)),
             new("log", "[task]", "Everything a worker thought and did", r => Done(() => Say(Chosen(r).Agent?.Log ?? "Nothing yet.")), TaskIds),
@@ -556,16 +745,26 @@ sealed class App : IDisposable
             new("practices", "", "The best practices, roles, skills and commands in use", _ => Done(ShowLibrary)),
             new("btw", "[question]", "A chat beside the work, in a window on the left. It can only look and answer", r => Done(() => ByTheWay(r))),
             new("new", "", "Start a new conversation", _ => Restart(_sessions.Start(), "A new conversation.")),
+            new("clear", "", "Empty the screen and start a new conversation; the old one stays in /resume", async _ =>
+            {
+                if (!Free()) return;
+                _screen.Clear();
+                await Restart(_sessions.Start(), "A new conversation. The one before is still there: /resume.");
+            }),
             new("resume", "[last]", "Go on with an earlier conversation in this folder", r => Resume(r)),
             new("sessions", "", "The conversations in all your project folders", _ => Done(ShowSessions)),
             new("compact", "", "Summarise the conversation to free context", async _ =>
             {
                 if (!Working.IsIdle) { Say("Wait until everything is finished.", Color.Warning); return; }
-                var before = _engine!.Used;
+                var before = Used;
                 await Working.Compact();
-                Say($"From {before / 1000.0:F1}k to {_engine.Used / 1000.0:F1}k tokens.", Color.Dim);
+                Say($"From {before / 1000.0:F1}k to {Used / 1000.0:F1}k tokens.", Color.Dim);
             }),
             new("status", "", "The model, its memory use and the settings that matter", _ => Done(ShowStatus)),
+            new("login", "[service]", "Enter a key for Claude, OpenAI or Gemini, or sign in with ChatGPT", async r => { if (ChosenService(r, "Log in where?") is { } service) await Login(service); }, () => Service.All.Select(x => new Suggestion(x.Id, x.Id, $"{x.Name}: {_access.KeyFrom(x)}"))),
+            new("logout", "[service]", "Forget a key or a login", Logout, () => Service.All.Select(x => new Suggestion(x.Id, x.Id, $"{x.Name}: {_access.KeyFrom(x)}"))),
+            new("agents", "[1-4]", "How many coding agents work at the same time", SetAgents, () => Enumerable.Range(1, 4).Select(n => new Suggestion($"{n}", $"{n}", AboutAgents(n)))),
+            new("audit", "[what to look at, or open]", "Study the project and write a report in Markdown; changes nothing", r => Done(() => StartAudit(r))),
             new("mcp", "[reload]", "The MCP servers and their tools; reload starts them again", r => Mcp(r)),
             new("update", "", "Install the newest version of aic", _ => Done(() => InBackground(() => Update()))),
             new("exit", "", "Leave", _ => Done(() => _leaving = true)),
@@ -590,7 +789,7 @@ sealed class App : IDisposable
               Shift+Tab              switch between build, plan and auto
               Esc                    interrupt the coordinator (workers go on, see /stop)
               Ctrl+Enter             a new line
-              Ctrl+C twice           leave
+              Ctrl+C                 empty the input; once more closes aic
             """, Color.Dim);
     }
 
@@ -605,29 +804,51 @@ sealed class App : IDisposable
     /// <summary>With a name it switches at once. Without one, the screen with all models opens.</summary>
     async Task ChooseModel(string wanted)
     {
+        if (Catalog.IsOnline(wanted)) { await UseOnline(wanted, "everybody"); return; }
         if (wanted != "" && _models.Find(wanted) is { } found) { await Use(found); return; }
         await OpenModels(wanted == "" ? "Installed" : "Search", wanted);
     }
 
     async Task OpenModels(string tab, string search = "")
     {
-        var tabs = new ModelTabs(_options, _models, _downloads, _screen, _engine?.File.Name ?? "");
+        var tabs = new ModelTabs(_options, _models, _downloads, _screen, MainModel, () => Unload(quietly: true), _access, _online);
         if (search != "") tabs.Look(search);
         _screen.OpenPanel("aic models", tabs.Build, tab);
-        if (tabs.Chosen is { } chosen && chosen.Path != _engine?.File.Path) await Use(chosen);
+        if (tabs.Chosen is { } chosen && (chosen.Path != _engine?.File.Path || _team == null)) await Use(chosen);
+        else if (tabs.ChosenOnline is var (name, who)) await UseOnline(name, who);
+    }
+
+    /// <summary>Takes the model out of memory, so that the graphics card is free for something else. The conversation is kept.</summary>
+    /// <returns>False when work is going on.</returns>
+    bool Unload(bool quietly = false)
+    {
+        if (_engine == null) { if (!quietly) Say("No model is loaded.", Color.Dim); return true; }
+        if (_team?.IsIdle == false) { if (!quietly) Say("Work is still going on. Wait for it, or use /stop first.", Color.Warning); return false; }
+        var name = _engine.File.Name;
+        // The team of before knows the tasks that were done; the next one takes those over.
+        _unloaded = _team;
+        _team?.Dispose();
+        _engine.Dispose();
+        // Nothing is loaded now, so nothing is "the same as before" either.
+        (_team, _seats, _engine, _loaded) = (null, null, null, null);
+        Say($"{name} is unloaded, and its graphics memory is free. /model loads one again; the conversation is kept.", Color.Dim);
+        return true;
     }
 
     /// <summary>Loads the model with the settings of now. When that does not work, the ones that did work come back.</summary>
     async Task LoadOrGoBack()
     {
-        var worked = _loaded;
+        var (worked, roles) = (_loaded, _rolesBefore);
         try { await Load(); }
-        catch (Exception e) when (e is not OutOfMemoryException && worked.Model != null && Needs != worked)
+        catch (Exception e) when (e is not OutOfMemoryException && worked != null && Needs != worked)
         {
             Say($"This does not work: {e.Message}\nGoing back to the settings before.", Color.Error);
-            (_options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.InNormalMemory, _options.Temperature) = worked;
+            (_options.Model, _options.ContextSize, _options.ContextPrecision, _options.ReadStep, _options.ParallelTasks, _options.InNormalMemory, _options.Temperature, _options.ToolCalls) =
+                (worked.Model, worked.Context, worked.Precision, worked.Step, worked.Tasks, worked.InNormalMemory, worked.Temperature, worked.ToolCalls);
+            _options.ModelPerRole = new(roles);
             _options.Save();
-            await Load();
+            // What was refused had not touched the team that was there.
+            if (_team == null || Needs != _loaded) await Load();
         }
     }
 
@@ -783,34 +1004,46 @@ sealed class App : IDisposable
 
     void ShowStatus()
     {
-        if (_engine is not { } e)
+        if (_seats is not { } seats)
         {
             Say($"No model is loaded. Choose one with /model. MCP: {(_servers.Count == 0 ? "none" : string.Join(", ", _servers.Select(s => s.Name)))}. Session: {_session.Name}.", Color.Warning);
             return;
         }
-        _screen.PrintBox("status", $"""
-            model       {e.File.Name}, {e.File.SizeGb:F1} GB, on {e.Device}
-            context     {e.Used} of {e.ContextSize} tokens in use, shared by all tasks ({_options.ContextPrecision})
-            compression {_options.Compression}, from {_options.CompressAt}% of the context per conversation
-            memory      {e.VramGb:F1} GB of graphics memory, limit {_options.MaxVramGb} GB
-            sampling    temperature {e.Advised.Temperature:0.##}, top-k {e.Advised.TopK}, top-p {e.Advised.TopP:0.##}
-            tasks       up to {Team.MostAtOnce(_options, e.ContextSize)} at the same time, thinking {_options.Thinking}, questions {_options.Questions}
-            allowed     {string.Join(", ", _options.Permissions.Select(p => $"{p.Key}: {p.Value}"))}
-            mcp         {(_servers.Count == 0 ? "none" : string.Join(", ", _servers.Select(s => $"{s.Name} ({s.Tools.Count} tools)")))}
-            session     {_session.Name}
-            """, Color.Accent);
+        List<string> lines = [];
+        void Line(string name, string value) => lines.Add($"{name,-11} {value}");
+        if (_engine is { } e)
+        {
+            Line("model", $"{e.File.Name}, {e.File.SizeGb:F1} GB, on {e.Device}");
+            Line("context", $"{e.Used} of {e.ContextSize} tokens in use, shared by all tasks ({_options.ContextPrecision})");
+            Line("compression", $"{_options.Compression}, from {_options.CompressAt}% of the context per conversation");
+            Line("memory", $"{e.VramGb:F1} GB of graphics memory, limit {_options.MaxVramGb} GB");
+            Line("sampling", $"temperature {e.Advised.Temperature:0.##}, top-k {e.Advised.TopK}, top-p {e.Advised.TopP:0.##}");
+        }
+        if (seats.Online.Count > 0)
+        {
+            Line("works with", WhoUsesWhat());
+            foreach (var m in seats.Online) Line("online", $"{m.Name}, {_access.KeyFrom(m.Service)}, up to {m.Context / 1000}k of context");
+            Line("cost", $"{(_ledger.Told is { Length: > 0 } told ? told : "nothing yet")} in this conversation; {(_options.SpendingLimit > 0 ? $"asks at ${_options.SpendingLimit:0.##}" : "no limit")}; with the prices of {Catalog.Checked}");
+        }
+        Line("agents", $"up to {AgentsAtOnce} coding agents at the same time{(AgentsAtOnce < _options.ParallelTasks ? $" ({_options.ParallelTasks} asked for)" : "")}, thinking {_options.Thinking}, questions {_options.Questions}");
+        Line("allowed", string.Join(", ", _options.Permissions.Select(p => $"{p.Key}: {p.Value}")));
+        Line("mcp", _servers.Count == 0 ? "none" : string.Join(", ", _servers.Select(s => $"{s.Name} ({s.Tools.Count} tools)")));
+        Line("session", _session.Name);
+        _screen.PrintBox(Updater.IsDeveloperVersion ? "status · *Developer*" : "status", string.Join('\n', lines), Color.Accent);
     }
 
     async Task Restart(Session session, string text)
     {
         if (!Free()) return;
+        // The same conversation with other settings goes on counting.
+        if (session != _session) _ledger.Clear();
         _session = session;
         // Settings that were changed while work was going on count from now.
         if (_team == null || Needs != _loaded) await LoadOrGoBack();
         else
         {
             _team.Dispose();
-            for (var i = 0; i < Team.LanesFor(_options); i++) await _engine!.Clear(_engine[i]);
+            await _seats!.Clear();
             _team = NewTeam(_team);
         }
         Say(text, Color.Dim);
@@ -865,11 +1098,13 @@ sealed class App : IDisposable
     {
         // What the model itself depends on, and what the coordinator was told when it started.
         string Coordinator() => JsonSerializer.Serialize(new object[] { _options.Compression, _options.CompressAt, _options.Questions, _options.ThinkingOf("coordinator") });
-        var coordinator = Coordinator();
+        var (coordinator, model) = (Coordinator(), _options.Model);
         var tabs = new SettingsTabs(_options, _models, _style, _memory, _library, ApplyLook);
         _screen.OpenPanel("aic settings", tabs.Build, tab, group);
         ApplyLook();
         if (_team != null && Needs == _loaded && coordinator == Coordinator()) return;
+        // Nothing was loaded yet because the user wants to choose: then looking at the settings does not choose for them.
+        if (_team == null && _loaded == null && !_options.LoadModelAtStart && _options.Model == model) return;
         if (_team?.IsIdle == false) { Say("Saved. A part of it counts after /new or a restart, as work is going on now.", Color.Dim); return; }
         if (_team == null || Needs != _loaded) await LoadOrGoBack(); else await Restart(_session, "The coordinator starts again with the new settings, and still knows the conversation.");
     }

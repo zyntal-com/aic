@@ -200,6 +200,9 @@ sealed class FileSession(Workspace workspace, Action<string>? claim = null)
     }
 
     /// <summary>Writes a file, unless somebody else changed it since this task read it.</summary>
+    /// <summary>Whether a file has exactly this content already. Does not count as having read it.</summary>
+    public bool Holds(string full, string text) => Workspace.Lines(Decode(ReadShared(full), out _)) == Workspace.Lines(text);
+
     public void Write(string full, string text)
     {
         lock (Writing)

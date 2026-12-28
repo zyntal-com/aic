@@ -16,9 +16,9 @@ static class ModelKind
     {
         if (OtherWork.Contains(architecture) || !Gguf.IsSupported(architecture)) return Fit.No;
         if (template == "") return Fit.NoTools;
-        // The same choice as in ChatFormat.For.
-        if (architecture.StartsWith("gemma4") || architecture.StartsWith("qwen3") || template?.Contains("<param name=") == true || template == null && architecture.StartsWith("minicpm5")) return Fit.Fluent;
-        return template == null || template.Contains("tool") ? Fit.Works : Fit.NoTools;
+        var language = ChatFormat.LanguageOf(architecture, template);
+        if (ChatFormat.IsProven(language)) return Fit.Fluent;
+        return template == null || language != ChatFormat.Language.Other || template.Contains("tool") ? Fit.Works : Fit.NoTools;
     }
 
     public static string Sign(Fit fit) => fit switch { Fit.Fluent => "★", Fit.Works => "✓", Fit.NoTools => "?", _ => "✗" };
@@ -26,7 +26,7 @@ static class ModelKind
     public static string Explain(Fit fit, string architecture) => fit switch
     {
         Fit.Fluent => "★ aic speaks the language of this model.",
-        Fit.Works => "✓ Should work: aic explains its tools to this model. Not tested.",
+        Fit.Works => "✓ Should work, but nobody tested it here.",
         Fit.NoTools => "? Was not taught to use tools, so it can probably talk but not program for you.",
         _ => OtherWork.Contains(architecture) ? "✗ This is not a model to talk with." : $"✗ Our engine does not know this kind ({architecture}).",
     };

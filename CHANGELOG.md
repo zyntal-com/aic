@@ -11,11 +11,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Starters**: tested beginnings that a worker builds on, instead of beginning from nothing. The first one is a game in a maze with pygame, such as Pac-Man. You can add [your own](https://zyntal-com.github.io/aic/customising.html#starters-starters).
 - The workers can search the web and download files into the project, such as the newest Bootstrap. Both ask first, and programs are never downloaded.
 - When Docker runs, the workers know how to test with it, also when it is on another machine.
+- aic asks at the start which model to begin with: the one of the last time, another one, or a new one to download first. With "Load it at start" in the settings, at Model, it loads the last one without asking, as before.
+- `/audit` studies the whole project, or the part you name, and writes a report in Markdown with what to repair first. It changes nothing. It asks where the report goes, and warns before it takes the whole project. Places in the report that do not exist are sent back or marked.
+- The search for models shows how large the files of every model are, and says at once when even the smallest is too big for your graphics memory. Before, it showed the number of parameters, which says little about that.
+- The workers can test a website: `start_server` runs it in the background without a window, they look at its pages, and it is stopped when the task ends. A server started as an ordinary command is recognised and stopped within seconds, instead of waiting three minutes for it.
+- A download of a model can be cancelled where you started it: Enter on the same row pauses or cancels it. Before, that was only in the tab Downloads, as "stop and remove".
+- `/unload` takes the model out of memory and frees the graphics card, for a game or another program. The conversation is kept, and `/model` loads one again. The same is in the list of models, at the model in use.
+- Every model in the list can be deleted, also one that is in use (it is unloaded first) and one that aic did not download itself (it says so).
+- Many more families of models are spoken to in the way they learned: Nemotron 3, GLM, gpt-oss, MiniMax M2, DeepSeek, Kimi K2, Seed-OSS, Granite 4, LFM 2, Llama 3, Step, MiMo, Qwen 2.5 and the Qwen 3 models that write JSON. Only Nemotron 3 was tried with a real model; of the others the form was compared with the templates of their makers. "Way of calling tools" in the settings chooses another way.
+- Very large models that come in parts can be downloaded, and count as one model: one size, one download to pause or cancel, and deleted together.
+- Every family gets the sampling that its makers advise, when the model file does not say it. The estimate of the memory is better for gpt-oss and for models such as Granite 4.
+- A worker is asked once more before it deletes the file that its assignment is about.
+- A worker only gets the tools that its task can need, so that a small model chooses better. A value that must be one of a few is checked, and an answer that only promises the next step is sent back.
+- `aic --bench` counts steps, wrong calls and promises, keeps every run, and has two more tasks. `--only` does some of them.
+- **Online models**, for who wants them: Claude, OpenAI, Gemini, your ChatGPT plan, or your own server such as LM Studio or Ollama. For everybody or per role, so an online model can lead while your own card does the work. `/login` keeps your key in the Credential Manager of Windows. aic asks for every project before anything goes there, shows what it costs, and stops at your limit. Tested with LM Studio and Claude; the others not yet with a real account.
+- `setup.ps1 -Backend cuda` gets the engine for NVIDIA cards, for who builds aic from the source. Not tested by us.
+- `/clear` empties the screen and starts a new conversation. The one before stays, for `/resume`.
+- `/agents` chooses how many coding agents work at the same time, from 1 to 4, and says how many fit in your context. The frame around the input shows the number, and it can be chosen at the start, before the model loads.
+- Ctrl+C empties the input, and the frame then says that one more closes aic.
 - `/mcp` shows the MCP servers and their tools, and `/mcp reload` starts them again without loading the model again.
 - The coordinator knows which MCP servers are connected. Tools that a server marks as only looking can also be used by the coordinator and by workers that only read.
 - Good habits for games: speed that does not depend on the computer, a safe start, levels that can be won, and testing the play itself.
 
 ### Fixed
+- A worker that writes the same file with the same content again and again is told so, and stopped. Before, every write counted as progress.
 - MCP servers of the usual kind work: `npx` in a folder with spaces, `args` and `env` in the settings, parameters that may be empty or have a dash in their name, objects and lists as arguments, and answers given as data or as a resource. When a server does not start, you see what it said itself. The servers start at the same time.
 - A file that a worker wrote can no longer end a turn of the conversation when an old step is shortened.
 - A slow download or web page gets the time it was promised, instead of stopping after a minute.
